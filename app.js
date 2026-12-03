@@ -98,7 +98,7 @@ const roomOpts = sel => Object.keys(TARIFS).map(r => `<option ${r === sel ? 'sel
 
 // ---------- Vues ----------
 function render() {
-  $('#title').textContent = { plan: 'Planning', sono: 'Locations sono', argent: 'Argent' }[tab];
+  $('#title').textContent = { plan: 'Planning', sono: 'Locations sono', argent: 'Vola' }[tab];
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.t === tab));
   $('#view').innerHTML = { plan: viewPlan, sono: viewSono, argent: viewArgent }[tab]();
 }
@@ -143,6 +143,72 @@ function viewSono() {
     || '<div class="empty">Aucune location</div>';
 }
 
+// ---------- Export ----------
+let exFrom = '', exTo = '';
+const exF = () => exFrom || month + '-01';
+const exT = () => exTo || iso(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0));
+
+function exportData() {
+  const f = exF(), t = exT();
+  const inR = d => (d || '') >= f && (d || '') <= t;
+  const resa = items.filter(x => x.type === 'resa' && inR(x.date)).sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+  const sono = items.filter(x => x.type === 'sono' && inR(x.from)).sort((a, b) => a.from.localeCompare(b.from));
+  const dep = items.filter(x => x.type === 'depense' && inR(x.date)).sort((a, b) => a.date.localeCompare(b.date));
+  const sum = (a, k, paidOnly) => a.filter(x => !paidOnly || x.paid).reduce((s, x) => s + (x[k] || 0), 0);
+  const volaStudio = sum(resa, 'price', true), volaSono = sum(sono, 'price', true), depTot = sum(dep, 'amount');
+  return { f, t, resa, sono, dep, volaStudio, volaSono, vola: volaStudio + volaSono, depTot, solde: volaStudio + volaSono - depTot };
+}
+
+function download(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a'); a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function exportCSV() {
+  const d = exportData();
+  const q = v => { v = String(v ?? ''); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  const L = [['Date', 'Type', 'Numéro', 'Nom', 'Téléphone', 'Détail', 'Montant (Ar)', 'Payé']];
+  d.resa.forEach(x => L.push([x.date, 'Réservation', x.num, x.group, x.phone, `${x.room} ${x.start}-${x.end}`, x.price || 0, x.paid ? 'Oui' : 'Non']));
+  d.sono.forEach(x => L.push([x.from, 'Sono', '', x.client, x.phone, `${x.what || ''} (${x.from} au ${x.to})`, x.price || 0, x.paid ? 'Oui' : 'Non']));
+  d.dep.forEach(x => L.push([x.date, 'Dépense', '', x.desc, '', '', -(x.amount || 0), '']));
+  L.push([], ['', 'Vola studio (payé)', '', '', '', '', d.volaStudio], ['', 'Vola sono (payé)', '', '', '', '', d.volaSono],
+    ['', 'Total vola', '', '', '', '', d.vola], ['', 'Total dépenses', '', '', '', '', d.depTot], ['', 'Solde', '', '', '', '', d.solde]);
+  // BOM + point-virgule : s'ouvre correctement dans Excel en français
+  download(`vola-${d.f}-au-${d.t}.csv`, '﻿' + L.map(r => r.map(q).join(';')).join('\r\n'), 'text/csv;charset=utf-8');
+  toast('Fichier téléchargé');
+}
+
+function exportPDF() {
+  const d = exportData();
+  const row = c => '<tr>' + c.map((v, i) => `<td${i === c.length - 1 && typeof v === 'string' && v.endsWith('Ar') ? ' class="r"' : ''}>${esc(v)}</td>`).join('') + '</tr>';
+  const tbl = (h, rows) => rows.length ? `<table><tr>${h.map(x => `<th>${x}</th>`).join('')}</tr>${rows.map(row).join('')}</table>` : '<p class="m">Aucune ligne.</p>';
+  const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Vola ${d.f} au ${d.t}</title><style>
+    body{font:13px system-ui,sans-serif;color:#111;margin:24px}h1{font-size:20px;margin:0}h2{font-size:15px;margin:22px 0 6px}
+    table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:5px 7px;text-align:left}th{background:#eee}
+    .r{text-align:right;white-space:nowrap}.m{color:#666}.tot td{font-weight:700;border:0;padding:3px 7px}.tot td:last-child{text-align:right}
+    @media print{body{margin:10mm}}</style></head><body>
+    <h1>Vola du studio</h1><p class="m">Période : ${esc(d.f)} au ${esc(d.t)}</p>
+    <h2>Réservations</h2>${tbl(['Date', 'N°', 'Groupe', 'Salle / heures', 'Payé', 'Montant'], d.resa.map(x => [x.date, x.num, x.group, `${x.room} ${x.start}-${x.end}`, x.paid ? 'Oui' : 'Non', ar(x.price)]))}
+    <h2>Locations sono</h2>${tbl(['Du', 'Au', 'Client', 'Matériel', 'Payé', 'Montant'], d.sono.map(x => [x.from, x.to, x.client, x.what || '', x.paid ? 'Oui' : 'Non', ar(x.price)]))}
+    <h2>Dépenses</h2>${tbl(['Date', 'Description', 'Montant'], d.dep.map(x => [x.date, x.desc, ar(x.amount)]))}
+    <h2>Total</h2><table class="tot">
+      <tr><td>Vola studio (payé)</td><td>${ar(d.volaStudio)}</td></tr><tr><td>Vola sono (payé)</td><td>${ar(d.volaSono)}</td></tr>
+      <tr><td>Total vola</td><td>${ar(d.vola)}</td></tr><tr><td>Total dépenses</td><td>${ar(d.depTot)}</td></tr><tr><td>Solde</td><td>${ar(d.solde)}</td></tr></table>
+    </body></html>`;
+  const fr = document.createElement('iframe');
+  fr.style.cssText = 'position:fixed;width:0;height:0;border:0;right:0;bottom:0';
+  document.body.appendChild(fr);
+  fr.contentDocument.open(); fr.contentDocument.write(html); fr.contentDocument.close();
+  setTimeout(() => { fr.contentWindow.focus(); fr.contentWindow.print(); setTimeout(() => fr.remove(), 60000); }, 300);
+}
+
+document.addEventListener('change', e => {
+  if (e.target.id === 'exf') exFrom = e.target.value;
+  if (e.target.id === 'ext') exTo = e.target.value;
+});
+
 function viewArgent() {
   const [y, m] = month.split('-').map(Number);
   const label = new Date(y, m - 1, 1).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
@@ -154,12 +220,21 @@ function viewArgent() {
   const rStudio = sum(resa, 'price'), rSono = sum(sono, 'price'), rec = rStudio + rSono, dp = sum(dep, 'amount'), solde = rec - dp;
   return `<div class="row"><button class="s" data-month="-1">‹</button><b style="text-transform:capitalize">${label}</b><button class="s" data-month="1">›</button></div>
   <div class="card">
-    <div class="row"><span>Recettes studio</span><b>${ar(rStudio)}</b></div>
-    <div class="row"><span>Recettes sono</span><b>${ar(rSono)}</b></div>
-    <div class="row" style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px"><b>Total recettes</b><b style="color:var(--ok)">${ar(rec)}</b></div>
+    <div class="row"><span>Vola studio</span><b>${ar(rStudio)}</b></div>
+    <div class="row"><span>Vola sono</span><b>${ar(rSono)}</b></div>
+    <div class="row" style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px"><b>Total vola</b><b style="color:var(--ok)">${ar(rec)}</b></div>
     <div class="row" style="margin-top:6px"><b>Total dépenses</b><b style="color:var(--warn)">${ar(dp)}</b></div>
     <div class="row" style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px"><b>Solde du mois</b><b>${ar(solde)}</b></div>
-    <p class="mut" style="margin:8px 0 0;font-size:13px">Les recettes comptent seulement les réservations et locations marquées « Payé ».</p>
+    <p class="mut" style="margin:8px 0 0;font-size:13px">Le vola compte seulement les réservations et locations marquées « Payé ».</p>
+  </div>
+  <div class="card">
+    <b>Exporter</b>
+    <div class="row" style="margin-top:8px"><label style="flex:1;margin:0">Du<input type="date" id="exf" value="${exF()}"></label>
+    <label style="flex:1;margin:0">Au<input type="date" id="ext" value="${exT()}"></label></div>
+    <div class="row" style="margin-top:10px;justify-content:flex-start">
+      <button class="s" data-exp="csv">Excel (CSV)</button>
+      <button class="s" data-exp="pdf">PDF / imprimer</button></div>
+    <p class="mut" style="margin:8px 0 0;font-size:13px">Contient les réservations, locations sono et dépenses de la période (données chargées dans l'app).</p>
   </div>
   <p class="mut">Dépenses du studio (appuie sur + pour en ajouter)</p>
   ${dep.map(x => `<div class="card" data-open="${x.id}"><div class="row"><b>${esc(x.desc)}</b><b>${ar(x.amount)}</b></div><div class="mut">${esc(x.date)}</div></div>`).join('') || '<div class="empty">Aucune dépense ce mois</div>'}
@@ -230,7 +305,7 @@ const blank = {
 
 // ---------- Événements ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-t],[data-day],[data-shift],[data-month],[data-hist],[data-pay],[data-back],[data-open],#fab');
+  const t = e.target.closest('[data-t],[data-day],[data-shift],[data-month],[data-hist],[data-exp],[data-pay],[data-back],[data-open],#fab');
   if (!t) return;
   const find = id => items.find(x => x.id === id);
   if (t.dataset.t) { tab = t.dataset.t; return render(); }
@@ -238,12 +313,13 @@ document.addEventListener('click', async e => {
   if (t.dataset.shift) { const d = new Date(day + 'T12:00'); d.setDate(d.getDate() + Number(t.dataset.shift)); day = iso(d); return render(); }
   if (t.dataset.pay) { const o = find(t.dataset.pay); return store.save({ ...o, paid: !o.paid }); }
   if (t.dataset.back) { const o = find(t.dataset.back); return store.save({ ...o, back: !o.back }); }
+  if (t.dataset.exp) { return t.dataset.exp === 'csv' ? exportCSV() : exportPDF(); }
   if (t.dataset.hist) {
     try { t.disabled = true; old = await store.loadOld(); oldLoaded = true; setItems(); render(); toast('Historique chargé'); }
     catch { t.disabled = false; toast('Échec : vérifie internet'); }
     return;
   }
-  if (t.dataset.month) { const [y, m] = month.split('-').map(Number); const d = new Date(y, m - 1 + Number(t.dataset.month), 1); month = iso(d).slice(0, 7); return render(); }
+  if (t.dataset.month) { const [y, m] = month.split('-').map(Number); const d = new Date(y, m - 1 + Number(t.dataset.month), 1); month = iso(d).slice(0, 7); exFrom = exTo = ''; return render(); }
   if (t.dataset.open) { if (e.target.closest('a')) return; return openForm({ ...find(t.dataset.open) }); }
   if (t.id === 'fab') openForm(blank[tab]());
 });
@@ -253,7 +329,7 @@ document.addEventListener('click', async e => {
     store = useCloud ? await cloudStore() : localStore();
   } catch (err) {
     $('#login').classList.remove('hide');
-    $('#lerr').textContent = 'Impossible de se connecter à internert';
+    $('#lerr').textContent = 'Impossible de charger Firebase. Vérifie internet et config.js.';
     return;
   }
   $('#mode').textContent = store.label;
