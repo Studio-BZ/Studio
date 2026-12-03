@@ -253,7 +253,7 @@ document.addEventListener('click', async e => {
     store = useCloud ? await cloudStore() : localStore();
   } catch (err) {
     $('#login').classList.remove('hide');
-    $('#lerr').textContent = 'Impossible de charger Firebase. Vérifie internet et config.js.';
+    $('#lerr').textContent = 'Impossible de se connecter à internert';
     return;
   }
   $('#mode').textContent = store.label;
