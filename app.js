@@ -149,36 +149,49 @@ function viewSono() {
 
 // ---------- Vola ----------
 const VOLA = {
-  miditra: { t: 'Vola miditra', d: 'Tout ce qui est entré (payé)', ins: true, outs: false },
-  mivoaka: { t: 'Vola mivoaka', d: 'Toutes les dépenses', ins: false, outs: true },
-  androany: { t: 'Vola androany', d: "Entrées d'aujourd'hui (payé)", ins: true, outs: false },
+  miditra: { t: 'Vola miditra', d: "Entrées d'aujourd'hui (payé)", ins: true, outs: false },
+  mivoaka: { t: 'Vola mivoaka', d: "Dépenses d'aujourd'hui", ins: false, outs: true },
   niditra: { t: "Vola niditra tamin'ity volana ity", d: 'Entrées du mois (payé)', ins: true, outs: false },
   nivoaka: { t: "Vola nivoaka tamin'ity volana ity", d: 'Dépenses du mois', ins: false, outs: true },
   totAndroany: { t: 'Totale vola androany', d: "Entrées − dépenses d'aujourd'hui", ins: true, outs: true },
   totVolana: { t: "Totale vola tamin'ity volana ity", d: 'Entrées − dépenses du mois', ins: true, outs: true }
 };
-const periodOf = k => (k === 'androany' || k === 'totAndroany') ? 'day' : (k === 'niditra' || k === 'nivoaka' || k === 'totVolana') ? 'month' : 'all';
+const periodOf = k => (k === 'miditra' || k === 'mivoaka' || k === 'totAndroany') ? 'day' : (k === 'niditra' || k === 'nivoaka' || k === 'totVolana') ? 'month' : 'all';
 let exFrom = '', exTo = '', exType = 'totVolana', volaOpen = null;
+let vDay = '', vMonth = '';   // jour et mois affichés ; vide = aujourd'hui / mois en cours
+const realDay = () => iso(new Date());
+const curDay = () => vDay || realDay();
+const curMonth = () => vMonth || realDay().slice(0, 7);
+const isToday = () => curDay() === realDay(), isThisMonth = () => curMonth() === realDay().slice(0, 7);
 const exOv = () => (exFrom || exTo) ? { from: exFrom || '0000-00-00', to: exTo || '9999-99-99' } : null;
-const OVT = { androany: 'Vola niditra', niditra: 'Vola niditra', nivoaka: 'Vola nivoaka', totAndroany: 'Totale vola', totVolana: 'Totale vola' };
-const exTitle = (k, ov) => ov && OVT[k] ? OVT[k] : VOLA[k].t;
+const OVT = { niditra: 'Vola niditra', nivoaka: 'Vola nivoaka', totAndroany: 'Totale vola', totVolana: 'Totale vola' };
+const titleFor = k => {
+  if (k === 'totAndroany' && !isToday()) return 'Totale vola ' + curDay();
+  if (k === 'totVolana' && !isThisMonth()) return 'Totale vola ' + curMonth();
+  if (k === 'niditra' && !isThisMonth()) return 'Vola niditra ' + curMonth();
+  if (k === 'nivoaka' && !isThisMonth()) return 'Vola nivoaka ' + curMonth();
+  return VOLA[k].t;
+};
+const volaDesc = k => {
+  const c = VOLA[k], day = periodOf(k) === 'day';
+  const when = day ? (isToday() ? "d'aujourd'hui" : 'du ' + curDay()) : (isThisMonth() ? 'du mois' : 'de ' + curMonth());
+  return c.ins && c.outs ? `Entrées − dépenses ${when}` : c.ins ? `Entrées ${when} (payé)` : `Dépenses ${when}`;
+};
+const exTitle = (k, ov) => ov && OVT[k] ? OVT[k] : titleFor(k);
 const monthEnd = m => { const [y, mo] = m.split('-').map(Number); return iso(new Date(y, mo, 0)); };
 
 function periodLabel(k, ov) {
   if (ov) return exFrom && exFrom === exTo ? exFrom : `${exFrom || '…'} au ${exTo || '…'}`;
-  const today = iso(new Date()), per = periodOf(k);
-  if (per === 'day') return today;
-  if (per === 'month') return today.slice(0, 7);
-  return 'toutes les données chargées';
+  return periodOf(k) === 'day' ? curDay() : curMonth();
 }
 
 function volaData(key, ov) {
-  const c = VOLA[key], today = iso(new Date()), per = periodOf(key);
+  const c = VOLA[key], today = curDay(), mon = curMonth(), per = periodOf(key);
   const ok = d => {
     d = d || '';
     if (ov) return d >= ov.from && d <= ov.to;
     if (per === 'day') return d === today;
-    if (per === 'month') return d.startsWith(today.slice(0, 7));
+    if (per === 'month') return d.startsWith(mon);
     return true;
   };
   const byDate = (a, b) => b.date.localeCompare(a.date);
@@ -200,20 +213,25 @@ function viewArgent() {
   if (volaOpen) return viewVolaDetail(volaOpen);
   const cards = Object.keys(VOLA).map(k => {
     const d = volaData(k), n = d.ins.length + d.outs.length;
-    return `<div class="card" data-card="${k}" style="cursor:pointer"><div class="row"><b>${esc(d.c.t)}</b><span class="mut">›</span></div>
+    return `<div class="card" data-card="${k}" style="cursor:pointer"><div class="row"><b>${esc(titleFor(k))}</b><span class="mut">›</span></div>
       <div style="font-size:22px;font-weight:700;color:${volaColor(d)};margin-top:2px">${ar(volaValue(d))}</div>
-      <div class="mut" style="font-size:13px">${esc(d.c.d)} · ${n} ligne${n > 1 ? 's' : ''}</div></div>`;
+      <div class="mut" style="font-size:13px">${esc(volaDesc(k))} · ${n} ligne${n > 1 ? 's' : ''}</div></div>`;
   }).join('');
-  return `${cards}
+  return `<div class="card">
+    <b>Choisir la date</b>
+    <div class="row" style="margin-top:8px"><label style="flex:1;margin:0">Jour<input type="date" id="vday" value="${esc(curDay())}"></label>
+    <label style="flex:1;margin:0">Mois<input type="month" id="vmonth" value="${esc(curMonth())}"></label></div>
+    <p class="mut" style="margin:6px 0 0;font-size:13px">Le jour sert à Vola miditra, Vola mivoaka et Totale vola du jour. Le mois sert aux trois cartes du mois. Choisir un jour change aussi le mois.
+    ${(vDay || vMonth) ? `<button class="s" data-vtoday="1" style="margin-left:4px">Revenir à aujourd'hui</button>` : ''}</p>
+  </div>
+  ${cards}
   <div class="card">
     <b>Exporter</b>
     <label>Quel vola ?<select id="extype">${Object.keys(VOLA).map(k => `<option value="${k}" ${k === exType ? 'selected' : ''}>${esc(VOLA[k].t)}</option>`).join('')}</select></label>
-    <div class="row" style="margin-top:8px"><label style="flex:1;margin:0">Un jour précis<input type="date" id="exday" value="${exFrom && exFrom === exTo ? esc(exFrom) : ''}"></label>
-    <label style="flex:1;margin:0">Un mois précis<input type="month" id="exmonth" value="${exFrom.endsWith('-01') && exTo === monthEnd(exFrom.slice(0, 7)) ? esc(exFrom.slice(0, 7)) : ''}"></label></div>
     <div class="row" style="margin-top:8px"><label style="flex:1;margin:0">Du<input type="date" id="exf" value="${esc(exFrom)}"></label>
     <label style="flex:1;margin:0">Au<input type="date" id="ext" value="${esc(exTo)}"></label></div>
-    <p class="mut" style="margin:6px 0 0;font-size:13px">Si tu choisis une date, un jour ou un mois, ils remplacent la période du type choisi. Sans date : aujourd'hui, le mois en cours, ou toutes les données selon le type.
-    ${exOv() ? `<button class="s" data-exclear="1" style="margin-left:4px">Effacer les dates</button>` : ''}</p>
+    <p class="mut" style="margin:6px 0 0;font-size:13px">L'export suit le jour ou le mois choisi en haut, selon le type. Pour une autre période (plusieurs jours, par exemple), remplis Du / Au : ces dates remplacent la période du type.
+    ${exOv() ? `<button class="s" data-exclear="1" style="margin-left:4px">Effacer Du / Au</button>` : ''}</p>
     <div class="row" style="margin-top:10px;justify-content:flex-start">
       <button class="s" data-exp="csv">Excel (CSV)</button>
       <button class="s" data-exp="pdf">PDF / imprimer</button></div>
@@ -230,7 +248,7 @@ function viewVolaDetail(k) {
     ${d.c.outs ? `<div class="row"><span>Dépenses</span><b style="color:var(--warn)">${ar(d.outTot)}</b></div>` : ''}
     ${d.both ? `<div class="row" style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px"><b>Total</b><b style="color:${volaColor(d)}">${ar(d.net)}</b></div>` : ''}
     <div class="mut" style="font-size:13px;margin-top:6px">Période : ${esc(periodLabel(k))}</div></div>`;
-  return `<div class="row"><button class="s" data-vback="1">‹ Retour</button><b style="text-align:right">${esc(d.c.t)}</b></div>${tot}
+  return `<div class="row"><button class="s" data-vback="1">‹ Retour</button><b style="text-align:right">${esc(titleFor(k))}</b></div>${tot}
     ${d.ins.length ? '<p class="mut">Entrées</p>' + d.ins.map(row).join('') : ''}
     ${d.outs.length ? '<p class="mut">Dépenses</p>' + d.outs.map(row).join('') : ''}
     ${!d.ins.length && !d.outs.length ? '<div class="empty">Aucune ligne</div>' : ''}`;
@@ -259,7 +277,7 @@ function csvText(d, periodText, title) {
 
 function exportCSV() {
   const ov = exOv();
-  download(`vola-${exType}-${ov ? (exFrom || 'debut') + (exFrom === exTo ? '' : '-au-' + (exTo || 'fin')) : iso(new Date())}.csv`, csvText(volaData(exType, ov), periodLabel(exType, ov), exTitle(exType, ov)), 'text/csv;charset=utf-8');
+  download(`vola-${exType}-${ov ? (exFrom || 'debut') + (exFrom === exTo ? '' : '-au-' + (exTo || 'fin')) : periodLabel(exType)}.csv`, csvText(volaData(exType, ov), periodLabel(exType, ov), exTitle(exType, ov)), 'text/csv;charset=utf-8');
   toast('Fichier téléchargé');
 }
 
@@ -288,8 +306,9 @@ function exportPDF() {
 document.addEventListener('change', e => {
   if (e.target.id === 'exf') { exFrom = e.target.value; render(); }
   if (e.target.id === 'ext') { exTo = e.target.value; render(); }
-  if (e.target.id === 'exday') { exFrom = exTo = e.target.value; render(); }
-  if (e.target.id === 'exmonth') { const v = e.target.value; exFrom = v ? v + '-01' : ''; exTo = v ? monthEnd(v) : ''; render(); }
+  // Choisir la date du jour ou le mois en cours revient à « aujourd'hui » (la vue suit alors l'horloge)
+  if (e.target.id === 'vday') { const v = e.target.value; vDay = v === realDay() ? '' : v; vMonth = v && v.slice(0, 7) !== realDay().slice(0, 7) ? v.slice(0, 7) : ''; render(); }
+  if (e.target.id === 'vmonth') { const m = e.target.value; vMonth = m === realDay().slice(0, 7) ? '' : m; render(); }
   if (e.target.id === 'extype') exType = e.target.value;
 });
 
@@ -358,7 +377,7 @@ const blank = {
 
 // ---------- Événements ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-t],[data-day],[data-shift],[data-card],[data-vback],[data-exp],[data-exclear],[data-pay],[data-back],[data-open],#fab');
+  const t = e.target.closest('[data-t],[data-day],[data-shift],[data-card],[data-vback],[data-exp],[data-exclear],[data-vtoday],[data-pay],[data-back],[data-open],#fab');
   if (!t) return;
   const find = id => items.find(x => x.id === id);
   if (t.dataset.t) { tab = t.dataset.t; if (tab === 'argent') volaOpen = null; return render(); }
@@ -368,6 +387,7 @@ document.addEventListener('click', async e => {
   if (t.dataset.shift) { const d = new Date(day + 'T12:00'); d.setDate(d.getDate() + Number(t.dataset.shift)); day = iso(d); return render(); }
   if (t.dataset.pay) { const o = find(t.dataset.pay); return store.save({ ...o, paid: !o.paid }); }
   if (t.dataset.back) { const o = find(t.dataset.back); return store.save({ ...o, back: !o.back }); }
+  if (t.dataset.vtoday) { vDay = vMonth = ''; return render(); }
   if (t.dataset.exclear) { exFrom = exTo = ''; return render(); }
   if (t.dataset.exp) { return t.dataset.exp === 'csv' ? exportCSV() : exportPDF(); }
   if (t.dataset.open) { if (e.target.closest('a')) return; return openForm({ ...find(t.dataset.open) }); }
