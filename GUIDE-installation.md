@@ -1,6 +1,10 @@
 # Studio : guide d'installation (gratuit, sans Netlify)
 
-L'app gère : **planning des réservations** (numéro R-xxxx, téléphone, salle, heures, prix automatique, payé / à payer, alerte de chevauchement, encaissé du jour), **locations sono** (payé, rendu) et **Vola** (argent) : total du vola du mois (studio + sono, seulement ce qui est marqué « Payé »), dépenses du studio saisies à la main (description libre + montant) et solde du mois, avec un **export** (Excel/CSV et PDF/impression) sur la période de ton choix. Il n'y a pas d'inventaire ni de liste de matériel ou de réparations.
+L'app gère : **planning des réservations** (numéro R-xxxx, téléphone, salle, heures, prix automatique, payé / à payer, encaissé du jour), **locations sono** (payé, rendu) et **Vola** (argent).
+
+- **Réservations** : une salle déjà prise sur un créneau ne peut plus être réservée. L'app propose la prochaine heure libre. Petite salle et grande salle sont séparées. Un créneau qui commence à l'heure où l'autre finit est permis.
+- **Vola** : 7 cartes cliquables, chacune avec son détail : Vola miditra (toutes les entrées payées), Vola mivoaka (toutes les dépenses), Vola androany, Vola niditra / nivoaka tamin'ity volana ity, Totale vola androany et Totale vola tamin'ity volana ity. Le vola compte seulement ce qui est marqué « Payé ». Les dépenses se saisissent à la main avec le bouton +.
+- **Export** : un menu pour choisir le type de vola, puis Excel (CSV) ou PDF / imprimer. Les dates « Du / Au » servent pour Vola miditra et Vola mivoaka.
 
 Les fichiers de l'app doivent être hébergés quelque part pour que le lien s'ouvre sur tous les téléphones et que l'installation fonctionne. L'hébergeur ne garde aucune donnée : elles sont sur l'appareil (mode local) ou dans ta base Firebase (mode partagé).
 

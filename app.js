@@ -94,6 +94,22 @@ function overlap(o) {
   return items.some(x => x.type === 'resa' && x.id !== o.id && x.date === o.date && x.room === o.room &&
     toMin(x.start) < toMin(o.end) && toMin(o.start) < toMin(x.end));
 }
+function freeInfo(o) {
+  const dur = toMin(o.end) - toMin(o.start);
+  const list = items.filter(x => x.type === 'resa' && x.id !== o.id && x.date === o.date && x.room === o.room);
+  let c = toMin(o.start);
+  for (let i = 0; i < 200; i++) {
+    const hit = list.find(x => toMin(x.start) < c + dur && c < toMin(x.end));
+    if (!hit) break;
+    c = toMin(hit.end);
+  }
+  const hm = m => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+  let msg = '⛔ ' + o.room + ' est déjà réservée sur ce créneau. ';
+  msg += c + dur <= 1440 ? `Prochaine heure libre : ${hm(c)}–${hm(c + dur)}.` : 'Plus d\'heure libre ce jour-là pour cette durée.';
+  const others = Object.keys(TARIFS).filter(r => r !== o.room && !overlap({ ...o, room: r }));
+  if (others.length) msg += ` ${others.join(' / ')} : libre à cette heure.`;
+  return msg;
+}
 const roomOpts = sel => Object.keys(TARIFS).map(r => `<option ${r === sel ? 'selected' : ''}>${esc(r)}</option>`).join('');
 
 // ---------- Vues ----------
@@ -143,22 +159,90 @@ function viewSono() {
     || '<div class="empty">Aucune location</div>';
 }
 
-// ---------- Export ----------
-let exFrom = '', exTo = '';
-const exF = () => exFrom || month + '-01';
-const exT = () => exTo || iso(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0));
+// ---------- Vola ----------
+const VOLA = {
+  miditra: { t: 'Vola miditra', d: 'Tout ce qui est entré (payé)', ins: true, outs: false, range: true },
+  mivoaka: { t: 'Vola mivoaka', d: 'Toutes les dépenses', ins: false, outs: true, range: true },
+  androany: { t: 'Vola androany', d: "Entrées d'aujourd'hui (payé)", ins: true, outs: false },
+  niditra: { t: "Vola niditra tamin'ity volana ity", d: 'Entrées du mois (payé)', ins: true, outs: false },
+  nivoaka: { t: "Vola nivoaka tamin'ity volana ity", d: 'Dépenses du mois', ins: false, outs: true },
+  totAndroany: { t: 'Totale vola androany', d: "Entrées − dépenses d'aujourd'hui", ins: true, outs: true },
+  totVolana: { t: "Totale vola tamin'ity volana ity", d: 'Entrées − dépenses du mois', ins: true, outs: true }
+};
+const periodOf = k => (k === 'androany' || k === 'totAndroany') ? 'day' : (k === 'niditra' || k === 'nivoaka' || k === 'totVolana') ? 'month' : 'all';
+let exFrom = '', exTo = '', exType = 'totVolana', volaOpen = null;
 
-function exportData() {
-  const f = exF(), t = exT();
-  const inR = d => (d || '') >= f && (d || '') <= t;
-  const resa = items.filter(x => x.type === 'resa' && inR(x.date)).sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
-  const sono = items.filter(x => x.type === 'sono' && inR(x.from)).sort((a, b) => a.from.localeCompare(b.from));
-  const dep = items.filter(x => x.type === 'depense' && inR(x.date)).sort((a, b) => a.date.localeCompare(b.date));
-  const sum = (a, k, paidOnly) => a.filter(x => !paidOnly || x.paid).reduce((s, x) => s + (x[k] || 0), 0);
-  const volaStudio = sum(resa, 'price', true), volaSono = sum(sono, 'price', true), depTot = sum(dep, 'amount');
-  return { f, t, resa, sono, dep, volaStudio, volaSono, vola: volaStudio + volaSono, depTot, solde: volaStudio + volaSono - depTot };
+function periodLabel(k) {
+  const today = iso(new Date()), per = periodOf(k);
+  if (per === 'day') return today;
+  if (per === 'month') return today.slice(0, 7);
+  if (exFrom || exTo) return `${exFrom || '…'} au ${exTo || '…'}`;
+  return 'toutes les données chargées';
 }
 
+function volaData(key) {
+  const c = VOLA[key], today = iso(new Date()), per = periodOf(key);
+  const ok = d => {
+    d = d || '';
+    if (per === 'day') return d === today;
+    if (per === 'month') return d.startsWith(today.slice(0, 7));
+    if (c.range) return (!exFrom || d >= exFrom) && (!exTo || d <= exTo);
+    return true;
+  };
+  const byDate = (a, b) => b.date.localeCompare(a.date);
+  const ins = c.ins ? [
+    ...items.filter(x => x.type === 'resa' && x.paid && ok(x.date)).map(x => ({ id: x.id, date: x.date, kind: 'Réservation', num: x.num || '', name: x.group, phone: x.phone || '', detail: `${x.room} ${x.start}-${x.end}`, amount: x.price || 0 })),
+    ...items.filter(x => x.type === 'sono' && x.paid && ok(x.from)).map(x => ({ id: x.id, date: x.from, kind: 'Sono', num: '', name: x.client, phone: x.phone || '', detail: `${x.what || ''} (${x.from} au ${x.to})`, amount: x.price || 0 }))
+  ].sort(byDate) : [];
+  const outs = c.outs ? items.filter(x => x.type === 'depense' && ok(x.date))
+    .map(x => ({ id: x.id, date: x.date, kind: 'Dépense', num: '', name: x.desc, phone: '', detail: '', amount: x.amount || 0 })).sort(byDate) : [];
+  const sum = a => a.reduce((s, x) => s + x.amount, 0);
+  const inTot = sum(ins), outTot = sum(outs);
+  return { c, key, ins, outs, inTot, outTot, net: inTot - outTot, both: c.ins && c.outs };
+}
+
+const volaValue = d => d.both ? d.net : d.c.ins ? d.inTot : d.outTot;
+const volaColor = d => d.both ? (d.net < 0 ? 'var(--warn)' : 'var(--ok)') : d.c.ins ? 'var(--ok)' : 'var(--warn)';
+
+function viewArgent() {
+  if (volaOpen) return viewVolaDetail(volaOpen);
+  const cards = Object.keys(VOLA).map(k => {
+    const d = volaData(k), n = d.ins.length + d.outs.length;
+    return `<div class="card" data-card="${k}" style="cursor:pointer"><div class="row"><b>${esc(d.c.t)}</b><span class="mut">›</span></div>
+      <div style="font-size:22px;font-weight:700;color:${volaColor(d)};margin-top:2px">${ar(volaValue(d))}</div>
+      <div class="mut" style="font-size:13px">${esc(d.c.d)} · ${n} ligne${n > 1 ? 's' : ''}</div></div>`;
+  }).join('');
+  return `${cards}
+  <div class="card">
+    <b>Exporter</b>
+    <label>Quel vola ?<select id="extype">${Object.keys(VOLA).map(k => `<option value="${k}" ${k === exType ? 'selected' : ''}>${esc(VOLA[k].t)}</option>`).join('')}</select></label>
+    <div class="row" style="margin-top:8px"><label style="flex:1;margin:0">Du (facultatif)<input type="date" id="exf" value="${esc(exFrom)}"></label>
+    <label style="flex:1;margin:0">Au (facultatif)<input type="date" id="ext" value="${esc(exTo)}"></label></div>
+    <p class="mut" style="margin:6px 0 0;font-size:13px">Les dates servent seulement pour « Vola miditra » et « Vola mivoaka ». Les autres types utilisent aujourd'hui ou le mois en cours.</p>
+    <div class="row" style="margin-top:10px;justify-content:flex-start">
+      <button class="s" data-exp="csv">Excel (CSV)</button>
+      <button class="s" data-exp="pdf">PDF / imprimer</button></div>
+  </div>
+  <p class="mut">Appuie sur + pour ajouter une dépense. Le vola compte seulement ce qui est marqué « Payé ».</p>
+  ${histBtn()}`;
+}
+
+function viewVolaDetail(k) {
+  const d = volaData(k);
+  const row = x => `<div class="card" data-open="${x.id}"><div class="row"><b>${esc(x.name)}</b>
+    <b style="color:${x.kind === 'Dépense' ? 'var(--warn)' : 'var(--ok)'}">${x.kind === 'Dépense' ? '−' : ''}${ar(x.amount)}</b></div>
+    <div class="mut">${esc(x.date)} · ${esc(x.kind)}${x.num ? ' · ' + esc(x.num) : ''}${x.detail ? ' · ' + esc(x.detail) : ''}</div></div>`;
+  const tot = `<div class="card">${d.c.ins ? `<div class="row"><span>Entrées</span><b style="color:var(--ok)">${ar(d.inTot)}</b></div>` : ''}
+    ${d.c.outs ? `<div class="row"><span>Dépenses</span><b style="color:var(--warn)">${ar(d.outTot)}</b></div>` : ''}
+    ${d.both ? `<div class="row" style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px"><b>Total</b><b style="color:${volaColor(d)}">${ar(d.net)}</b></div>` : ''}
+    <div class="mut" style="font-size:13px;margin-top:6px">Période : ${esc(periodLabel(k))}</div></div>`;
+  return `<div class="row"><button class="s" data-vback="1">‹ Retour</button><b style="text-align:right">${esc(d.c.t)}</b></div>${tot}
+    ${d.ins.length ? '<p class="mut">Entrées</p>' + d.ins.map(row).join('') : ''}
+    ${d.outs.length ? '<p class="mut">Dépenses</p>' + d.outs.map(row).join('') : ''}
+    ${!d.ins.length && !d.outs.length ? '<div class="empty">Aucune ligne</div>' : ''}`;
+}
+
+// ---------- Export ----------
 function download(name, text, type) {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = document.createElement('a'); a.href = url; a.download = name;
@@ -167,35 +251,34 @@ function download(name, text, type) {
 }
 
 function exportCSV() {
-  const d = exportData();
+  const d = volaData(exType);
   const q = v => { v = String(v ?? ''); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-  const L = [['Date', 'Type', 'Numéro', 'Nom', 'Téléphone', 'Détail', 'Montant (Ar)', 'Payé']];
-  d.resa.forEach(x => L.push([x.date, 'Réservation', x.num, x.group, x.phone, `${x.room} ${x.start}-${x.end}`, x.price || 0, x.paid ? 'Oui' : 'Non']));
-  d.sono.forEach(x => L.push([x.from, 'Sono', '', x.client, x.phone, `${x.what || ''} (${x.from} au ${x.to})`, x.price || 0, x.paid ? 'Oui' : 'Non']));
-  d.dep.forEach(x => L.push([x.date, 'Dépense', '', x.desc, '', '', -(x.amount || 0), '']));
-  L.push([], ['', 'Vola studio (payé)', '', '', '', '', d.volaStudio], ['', 'Vola sono (payé)', '', '', '', '', d.volaSono],
-    ['', 'Total vola', '', '', '', '', d.vola], ['', 'Total dépenses', '', '', '', '', d.depTot], ['', 'Solde', '', '', '', '', d.solde]);
+  const L = [[d.c.t], ['Période', periodLabel(exType)], [], ['Date', 'Type', 'Numéro', 'Nom', 'Téléphone', 'Détail', 'Montant (Ar)']];
+  [...d.ins, ...d.outs].sort((a, b) => a.date.localeCompare(b.date))
+    .forEach(x => L.push([x.date, x.kind, x.num, x.name, x.phone, x.detail, x.kind === 'Dépense' ? -x.amount : x.amount]));
+  L.push([]);
+  if (d.c.ins) L.push(['', 'Total entrées', '', '', '', '', d.inTot]);
+  if (d.c.outs) L.push(['', 'Total dépenses', '', '', '', '', d.outTot]);
+  if (d.both) L.push(['', 'Total (entrées − dépenses)', '', '', '', '', d.net]);
   // BOM + point-virgule : s'ouvre correctement dans Excel en français
-  download(`vola-${d.f}-au-${d.t}.csv`, '﻿' + L.map(r => r.map(q).join(';')).join('\r\n'), 'text/csv;charset=utf-8');
+  download(`vola-${exType}-${iso(new Date())}.csv`, '﻿' + L.map(r => r.map(q).join(';')).join('\r\n'), 'text/csv;charset=utf-8');
   toast('Fichier téléchargé');
 }
 
 function exportPDF() {
-  const d = exportData();
-  const row = c => '<tr>' + c.map((v, i) => `<td${i === c.length - 1 && typeof v === 'string' && v.endsWith('Ar') ? ' class="r"' : ''}>${esc(v)}</td>`).join('') + '</tr>';
-  const tbl = (h, rows) => rows.length ? `<table><tr>${h.map(x => `<th>${x}</th>`).join('')}</tr>${rows.map(row).join('')}</table>` : '<p class="m">Aucune ligne.</p>';
-  const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Vola ${d.f} au ${d.t}</title><style>
+  const d = volaData(exType);
+  const row = c => '<tr>' + c.map((v, i) => `<td${i === c.length - 1 ? ' class="r"' : ''}>${esc(v)}</td>`).join('') + '</tr>';
+  const tbl = (h, rows) => `<table><tr>${h.map(x => `<th>${x}</th>`).join('')}</tr>${rows.map(row).join('')}</table>`;
+  const tr = (l, v) => `<tr><td>${l}</td><td>${ar(v)}</td></tr>`;
+  const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>${esc(d.c.t)}</title><style>
     body{font:13px system-ui,sans-serif;color:#111;margin:24px}h1{font-size:20px;margin:0}h2{font-size:15px;margin:22px 0 6px}
     table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:5px 7px;text-align:left}th{background:#eee}
     .r{text-align:right;white-space:nowrap}.m{color:#666}.tot td{font-weight:700;border:0;padding:3px 7px}.tot td:last-child{text-align:right}
     @media print{body{margin:10mm}}</style></head><body>
-    <h1>Vola du studio</h1><p class="m">Période : ${esc(d.f)} au ${esc(d.t)}</p>
-    <h2>Réservations</h2>${tbl(['Date', 'N°', 'Groupe', 'Salle / heures', 'Payé', 'Montant'], d.resa.map(x => [x.date, x.num, x.group, `${x.room} ${x.start}-${x.end}`, x.paid ? 'Oui' : 'Non', ar(x.price)]))}
-    <h2>Locations sono</h2>${tbl(['Du', 'Au', 'Client', 'Matériel', 'Payé', 'Montant'], d.sono.map(x => [x.from, x.to, x.client, x.what || '', x.paid ? 'Oui' : 'Non', ar(x.price)]))}
-    <h2>Dépenses</h2>${tbl(['Date', 'Description', 'Montant'], d.dep.map(x => [x.date, x.desc, ar(x.amount)]))}
-    <h2>Total</h2><table class="tot">
-      <tr><td>Vola studio (payé)</td><td>${ar(d.volaStudio)}</td></tr><tr><td>Vola sono (payé)</td><td>${ar(d.volaSono)}</td></tr>
-      <tr><td>Total vola</td><td>${ar(d.vola)}</td></tr><tr><td>Total dépenses</td><td>${ar(d.depTot)}</td></tr><tr><td>Solde</td><td>${ar(d.solde)}</td></tr></table>
+    <h1>${esc(d.c.t)}</h1><p class="m">Période : ${esc(periodLabel(exType))}</p>
+    ${d.c.ins ? '<h2>Entrées</h2>' + (d.ins.length ? tbl(['Date', 'Type', 'N°', 'Nom', 'Téléphone', 'Détail', 'Montant'], d.ins.map(x => [x.date, x.kind, x.num, x.name, x.phone, x.detail, ar(x.amount)])) : '<p class="m">Aucune ligne.</p>') : ''}
+    ${d.c.outs ? '<h2>Dépenses</h2>' + (d.outs.length ? tbl(['Date', 'Description', 'Montant'], d.outs.map(x => [x.date, x.name, ar(x.amount)])) : '<p class="m">Aucune ligne.</p>') : ''}
+    <h2>Total</h2><table class="tot">${d.c.ins ? tr('Total entrées', d.inTot) : ''}${d.c.outs ? tr('Total dépenses', d.outTot) : ''}${d.both ? tr('Total (entrées − dépenses)', d.net) : ''}</table>
     </body></html>`;
   const fr = document.createElement('iframe');
   fr.style.cssText = 'position:fixed;width:0;height:0;border:0;right:0;bottom:0';
@@ -207,39 +290,8 @@ function exportPDF() {
 document.addEventListener('change', e => {
   if (e.target.id === 'exf') exFrom = e.target.value;
   if (e.target.id === 'ext') exTo = e.target.value;
+  if (e.target.id === 'extype') exType = e.target.value;
 });
-
-function viewArgent() {
-  const [y, m] = month.split('-').map(Number);
-  const label = new Date(y, m - 1, 1).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
-  const inM = d => (d || '').startsWith(month);
-  const sum = (a, k) => a.reduce((s, x) => s + (x[k] || 0), 0);
-  const resa = items.filter(x => x.type === 'resa' && x.paid && inM(x.date));
-  const sono = items.filter(x => x.type === 'sono' && x.paid && inM(x.from));
-  const dep = items.filter(x => x.type === 'depense' && inM(x.date)).sort((a, b) => b.date.localeCompare(a.date));
-  const rStudio = sum(resa, 'price'), rSono = sum(sono, 'price'), rec = rStudio + rSono, dp = sum(dep, 'amount'), solde = rec - dp;
-  return `<div class="row"><button class="s" data-month="-1">‹</button><b style="text-transform:capitalize">${label}</b><button class="s" data-month="1">›</button></div>
-  <div class="card">
-    <div class="row"><span>Vola studio</span><b>${ar(rStudio)}</b></div>
-    <div class="row"><span>Vola sono</span><b>${ar(rSono)}</b></div>
-    <div class="row" style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px"><b>Total vola</b><b style="color:var(--ok)">${ar(rec)}</b></div>
-    <div class="row" style="margin-top:6px"><b>Total dépenses</b><b style="color:var(--warn)">${ar(dp)}</b></div>
-    <div class="row" style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px"><b>Solde du mois</b><b>${ar(solde)}</b></div>
-    <p class="mut" style="margin:8px 0 0;font-size:13px">Le vola compte seulement les réservations et locations marquées « Payé ».</p>
-  </div>
-  <div class="card">
-    <b>Exporter</b>
-    <div class="row" style="margin-top:8px"><label style="flex:1;margin:0">Du<input type="date" id="exf" value="${exF()}"></label>
-    <label style="flex:1;margin:0">Au<input type="date" id="ext" value="${exT()}"></label></div>
-    <div class="row" style="margin-top:10px;justify-content:flex-start">
-      <button class="s" data-exp="csv">Excel (CSV)</button>
-      <button class="s" data-exp="pdf">PDF / imprimer</button></div>
-    <p class="mut" style="margin:8px 0 0;font-size:13px">Contient les réservations, locations sono et dépenses de la période (données chargées dans l'app).</p>
-  </div>
-  <p class="mut">Dépenses du studio (appuie sur + pour en ajouter)</p>
-  ${dep.map(x => `<div class="card" data-open="${x.id}"><div class="row"><b>${esc(x.desc)}</b><b>${ar(x.amount)}</b></div><div class="mut">${esc(x.date)}</div></div>`).join('') || '<div class="empty">Aucune dépense ce mois</div>'}
-  ${histBtn()}`;
-}
 
 // ---------- Formulaires ----------
 function openForm(o) {
@@ -276,7 +328,7 @@ function openForm(o) {
     if (!o.id || !f.price.dataset.touched) f.price.value = p || f.price.value;
     $('#auto').textContent = p ? `(calculé : ${ar(p)})` : '';
     const tmp = { ...o, date: f.date.value, room: f.room.value, start: f.start.value, end: f.end.value };
-    $('#ovl').textContent = f.start.value && f.end.value && overlap(tmp) ? '⚠ Cette salle est déjà réservée sur ce créneau' : '';
+    $('#ovl').textContent = f.start.value && f.end.value && toMin(f.end.value) > toMin(f.start.value) && overlap(tmp) ? freeInfo(tmp) : '';
   };
   if (t === 'resa') {
     f.price.addEventListener('input', () => f.price.dataset.touched = 1);
@@ -290,6 +342,7 @@ function openForm(o) {
     new FormData(f).forEach((v, k) => data[k] = (k === 'price' || k === 'amount') ? Number(v) || 0 : v);
     if (t === 'resa') {
       if (toMin(data.end) <= toMin(data.start)) return toast('Heure de fin avant le début');
+      if (overlap(data)) { $('#ovl').textContent = freeInfo(data); return toast('Créneau déjà réservé'); }
       if (!data.num) data.num = nextNum();
     }
     await store.save(data); d.close(); toast('Enregistré');
@@ -305,10 +358,12 @@ const blank = {
 
 // ---------- Événements ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-t],[data-day],[data-shift],[data-month],[data-hist],[data-exp],[data-pay],[data-back],[data-open],#fab');
+  const t = e.target.closest('[data-t],[data-day],[data-shift],[data-card],[data-vback],[data-hist],[data-exp],[data-pay],[data-back],[data-open],#fab');
   if (!t) return;
   const find = id => items.find(x => x.id === id);
-  if (t.dataset.t) { tab = t.dataset.t; return render(); }
+  if (t.dataset.t) { tab = t.dataset.t; if (tab === 'argent') volaOpen = null; return render(); }
+  if (t.dataset.card) { volaOpen = t.dataset.card; window.scrollTo(0, 0); return render(); }
+  if (t.dataset.vback) { volaOpen = null; return render(); }
   if (t.dataset.day) { day = t.dataset.day; return render(); }
   if (t.dataset.shift) { const d = new Date(day + 'T12:00'); d.setDate(d.getDate() + Number(t.dataset.shift)); day = iso(d); return render(); }
   if (t.dataset.pay) { const o = find(t.dataset.pay); return store.save({ ...o, paid: !o.paid }); }
@@ -319,7 +374,6 @@ document.addEventListener('click', async e => {
     catch { t.disabled = false; toast('Échec : vérifie internet'); }
     return;
   }
-  if (t.dataset.month) { const [y, m] = month.split('-').map(Number); const d = new Date(y, m - 1 + Number(t.dataset.month), 1); month = iso(d).slice(0, 7); exFrom = exTo = ''; return render(); }
   if (t.dataset.open) { if (e.target.closest('a')) return; return openForm({ ...find(t.dataset.open) }); }
   if (t.id === 'fab') openForm(blank[tab]());
 });
