@@ -13,13 +13,8 @@ let tab = 'plan';
 let day = iso(new Date());
 let month = iso(new Date()).slice(0, 7);
 let store;
-let live = [], old = [], oldLoaded = false;
-function setItems() {
-  const ids = new Set(live.map(x => x.id));
-  items = live.concat(old.filter(x => !ids.has(x.id)));
-}
-const histBtn = () => (store && store.loadOld && !oldLoaded)
-  ? '<p style="text-align:center"><button class="s" data-hist="1">Charger l\'historique complet</button><br><span class="mut" style="font-size:12px">Au-delà de 6 mois. À utiliser rarement.</span></p>' : '';
+let live = [];
+function setItems() { items = live; }
 
 // ---------- Stockage ----------
 function localStore() {
@@ -59,17 +54,11 @@ async function cloudStore() {
         $('#app').classList.add('hide'); $('#login').classList.remove('hide');
       }));
       // Charge seulement les 6 derniers mois (le serveur filtre : seules ces lectures comptent)
-      let a = [], b = [];
-      const push = () => f([...a, ...b]);
+      let a = [], b = [], gotA = false, gotB = false;
+      const push = () => { if (gotA && gotB) f([...a, ...b]); };
       const mk = s => s.docs.map(d => ({ ...d.data(), id: d.id }));
-      F.onSnapshot(F.query(col, F.where('date', '>=', cutoff)), s => { a = mk(s); push(); });
-      F.onSnapshot(F.query(col, F.where('from', '>=', cutoff)), s => { b = mk(s); push(); });
-    },
-    async loadOld() {
-      const r = await Promise.all([
-        F.getDocs(F.query(col, F.where('date', '<', cutoff))),
-        F.getDocs(F.query(col, F.where('from', '<', cutoff)))]);
-      return r.flatMap(s => s.docs.map(d => ({ ...d.data(), id: d.id })));
+      F.onSnapshot(F.query(col, F.where('date', '>=', cutoff)), s => { a = mk(s); gotA = true; push(); });
+      F.onSnapshot(F.query(col, F.where('from', '>=', cutoff)), s => { b = mk(s); gotB = true; push(); });
     },
     async login(e, p) { await A.signInWithEmailAndPassword(auth, e, p); },
     async save(o) {
@@ -135,7 +124,6 @@ function viewPlan() {
   <div class="days">${strip}</div>
   ${list.map(cardResa).join('') || '<div class="empty">Aucune réservation ce jour</div>'}
   ${list.length ? `<p class="mut" style="text-align:right">Encaissé ce jour : <b>${ar(list.filter(x => x.paid).reduce((s, x) => s + (x.price || 0), 0))}</b> · reste à payer : <b>${ar(list.filter(x => !x.paid).reduce((s, x) => s + (x.price || 0), 0))}</b></p>` : ''}
-  ${day < iso(new Date(Date.now() - 180 * 864e5)) ? histBtn() : ''}
   ${sono.length ? '<p class="mut">Sono en location ce jour</p>' + sono.map(x => `<div class="card"><b>${esc(x.client)}</b> <span class="mut">${esc(x.phone)}</span><br><span class="mut">${esc(x.what)}</span></div>`).join('') : ''}`;
 }
 
@@ -161,8 +149,8 @@ function viewSono() {
 
 // ---------- Vola ----------
 const VOLA = {
-  miditra: { t: 'Vola miditra', d: 'Tout ce qui est entré (payé)', ins: true, outs: false, range: true },
-  mivoaka: { t: 'Vola mivoaka', d: 'Toutes les dépenses', ins: false, outs: true, range: true },
+  miditra: { t: 'Vola miditra', d: 'Tout ce qui est entré (payé)', ins: true, outs: false },
+  mivoaka: { t: 'Vola mivoaka', d: 'Toutes les dépenses', ins: false, outs: true },
   androany: { t: 'Vola androany', d: "Entrées d'aujourd'hui (payé)", ins: true, outs: false },
   niditra: { t: "Vola niditra tamin'ity volana ity", d: 'Entrées du mois (payé)', ins: true, outs: false },
   nivoaka: { t: "Vola nivoaka tamin'ity volana ity", d: 'Dépenses du mois', ins: false, outs: true },
@@ -171,22 +159,26 @@ const VOLA = {
 };
 const periodOf = k => (k === 'androany' || k === 'totAndroany') ? 'day' : (k === 'niditra' || k === 'nivoaka' || k === 'totVolana') ? 'month' : 'all';
 let exFrom = '', exTo = '', exType = 'totVolana', volaOpen = null;
+const exOv = () => (exFrom || exTo) ? { from: exFrom || '0000-00-00', to: exTo || '9999-99-99' } : null;
+const OVT = { androany: 'Vola niditra', niditra: 'Vola niditra', nivoaka: 'Vola nivoaka', totAndroany: 'Totale vola', totVolana: 'Totale vola' };
+const exTitle = (k, ov) => ov && OVT[k] ? OVT[k] : VOLA[k].t;
+const monthEnd = m => { const [y, mo] = m.split('-').map(Number); return iso(new Date(y, mo, 0)); };
 
-function periodLabel(k) {
+function periodLabel(k, ov) {
+  if (ov) return exFrom && exFrom === exTo ? exFrom : `${exFrom || '…'} au ${exTo || '…'}`;
   const today = iso(new Date()), per = periodOf(k);
   if (per === 'day') return today;
   if (per === 'month') return today.slice(0, 7);
-  if (exFrom || exTo) return `${exFrom || '…'} au ${exTo || '…'}`;
   return 'toutes les données chargées';
 }
 
-function volaData(key) {
+function volaData(key, ov) {
   const c = VOLA[key], today = iso(new Date()), per = periodOf(key);
   const ok = d => {
     d = d || '';
+    if (ov) return d >= ov.from && d <= ov.to;
     if (per === 'day') return d === today;
     if (per === 'month') return d.startsWith(today.slice(0, 7));
-    if (c.range) return (!exFrom || d >= exFrom) && (!exTo || d <= exTo);
     return true;
   };
   const byDate = (a, b) => b.date.localeCompare(a.date);
@@ -216,15 +208,17 @@ function viewArgent() {
   <div class="card">
     <b>Exporter</b>
     <label>Quel vola ?<select id="extype">${Object.keys(VOLA).map(k => `<option value="${k}" ${k === exType ? 'selected' : ''}>${esc(VOLA[k].t)}</option>`).join('')}</select></label>
-    <div class="row" style="margin-top:8px"><label style="flex:1;margin:0">Du (facultatif)<input type="date" id="exf" value="${esc(exFrom)}"></label>
-    <label style="flex:1;margin:0">Au (facultatif)<input type="date" id="ext" value="${esc(exTo)}"></label></div>
-    <p class="mut" style="margin:6px 0 0;font-size:13px">Les dates servent seulement pour « Vola miditra » et « Vola mivoaka ». Les autres types utilisent aujourd'hui ou le mois en cours.</p>
+    <div class="row" style="margin-top:8px"><label style="flex:1;margin:0">Un jour précis<input type="date" id="exday" value="${exFrom && exFrom === exTo ? esc(exFrom) : ''}"></label>
+    <label style="flex:1;margin:0">Un mois précis<input type="month" id="exmonth" value="${exFrom.endsWith('-01') && exTo === monthEnd(exFrom.slice(0, 7)) ? esc(exFrom.slice(0, 7)) : ''}"></label></div>
+    <div class="row" style="margin-top:8px"><label style="flex:1;margin:0">Du<input type="date" id="exf" value="${esc(exFrom)}"></label>
+    <label style="flex:1;margin:0">Au<input type="date" id="ext" value="${esc(exTo)}"></label></div>
+    <p class="mut" style="margin:6px 0 0;font-size:13px">Si tu choisis une date, un jour ou un mois, ils remplacent la période du type choisi. Sans date : aujourd'hui, le mois en cours, ou toutes les données selon le type.
+    ${exOv() ? `<button class="s" data-exclear="1" style="margin-left:4px">Effacer les dates</button>` : ''}</p>
     <div class="row" style="margin-top:10px;justify-content:flex-start">
       <button class="s" data-exp="csv">Excel (CSV)</button>
       <button class="s" data-exp="pdf">PDF / imprimer</button></div>
   </div>
-  <p class="mut">Appuie sur + pour ajouter une dépense. Le vola compte seulement ce qui est marqué « Payé ».</p>
-  ${histBtn()}`;
+  <p class="mut">Appuie sur + pour ajouter une dépense. Le vola compte seulement ce qui est marqué « Payé ».</p>`;
 }
 
 function viewVolaDetail(k) {
@@ -250,10 +244,9 @@ function download(name, text, type) {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
-function exportCSV() {
-  const d = volaData(exType);
+function csvText(d, periodText, title) {
   const q = v => { v = String(v ?? ''); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-  const L = [[d.c.t], ['Période', periodLabel(exType)], [], ['Date', 'Type', 'Numéro', 'Nom', 'Téléphone', 'Détail', 'Montant (Ar)']];
+  const L = [[title || d.c.t], ['Période', periodText], [], ['Date', 'Type', 'Numéro', 'Nom', 'Téléphone', 'Détail', 'Montant (Ar)']];
   [...d.ins, ...d.outs].sort((a, b) => a.date.localeCompare(b.date))
     .forEach(x => L.push([x.date, x.kind, x.num, x.name, x.phone, x.detail, x.kind === 'Dépense' ? -x.amount : x.amount]));
   L.push([]);
@@ -261,21 +254,26 @@ function exportCSV() {
   if (d.c.outs) L.push(['', 'Total dépenses', '', '', '', '', d.outTot]);
   if (d.both) L.push(['', 'Total (entrées − dépenses)', '', '', '', '', d.net]);
   // BOM + point-virgule : s'ouvre correctement dans Excel en français
-  download(`vola-${exType}-${iso(new Date())}.csv`, '﻿' + L.map(r => r.map(q).join(';')).join('\r\n'), 'text/csv;charset=utf-8');
+  return '\ufeff' + L.map(r => r.map(q).join(';')).join('\r\n');
+}
+
+function exportCSV() {
+  const ov = exOv();
+  download(`vola-${exType}-${ov ? (exFrom || 'debut') + (exFrom === exTo ? '' : '-au-' + (exTo || 'fin')) : iso(new Date())}.csv`, csvText(volaData(exType, ov), periodLabel(exType, ov), exTitle(exType, ov)), 'text/csv;charset=utf-8');
   toast('Fichier téléchargé');
 }
 
 function exportPDF() {
-  const d = volaData(exType);
+  const ov = exOv(), d = volaData(exType, ov);
   const row = c => '<tr>' + c.map((v, i) => `<td${i === c.length - 1 ? ' class="r"' : ''}>${esc(v)}</td>`).join('') + '</tr>';
   const tbl = (h, rows) => `<table><tr>${h.map(x => `<th>${x}</th>`).join('')}</tr>${rows.map(row).join('')}</table>`;
   const tr = (l, v) => `<tr><td>${l}</td><td>${ar(v)}</td></tr>`;
-  const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>${esc(d.c.t)}</title><style>
+  const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>${esc(exTitle(exType, ov))}</title><style>
     body{font:13px system-ui,sans-serif;color:#111;margin:24px}h1{font-size:20px;margin:0}h2{font-size:15px;margin:22px 0 6px}
     table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:5px 7px;text-align:left}th{background:#eee}
     .r{text-align:right;white-space:nowrap}.m{color:#666}.tot td{font-weight:700;border:0;padding:3px 7px}.tot td:last-child{text-align:right}
     @media print{body{margin:10mm}}</style></head><body>
-    <h1>${esc(d.c.t)}</h1><p class="m">Période : ${esc(periodLabel(exType))}</p>
+    <h1>${esc(exTitle(exType, ov))}</h1><p class="m">Période : ${esc(periodLabel(exType, ov))}</p>
     ${d.c.ins ? '<h2>Entrées</h2>' + (d.ins.length ? tbl(['Date', 'Type', 'N°', 'Nom', 'Téléphone', 'Détail', 'Montant'], d.ins.map(x => [x.date, x.kind, x.num, x.name, x.phone, x.detail, ar(x.amount)])) : '<p class="m">Aucune ligne.</p>') : ''}
     ${d.c.outs ? '<h2>Dépenses</h2>' + (d.outs.length ? tbl(['Date', 'Description', 'Montant'], d.outs.map(x => [x.date, x.name, ar(x.amount)])) : '<p class="m">Aucune ligne.</p>') : ''}
     <h2>Total</h2><table class="tot">${d.c.ins ? tr('Total entrées', d.inTot) : ''}${d.c.outs ? tr('Total dépenses', d.outTot) : ''}${d.both ? tr('Total (entrées − dépenses)', d.net) : ''}</table>
@@ -288,8 +286,10 @@ function exportPDF() {
 }
 
 document.addEventListener('change', e => {
-  if (e.target.id === 'exf') exFrom = e.target.value;
-  if (e.target.id === 'ext') exTo = e.target.value;
+  if (e.target.id === 'exf') { exFrom = e.target.value; render(); }
+  if (e.target.id === 'ext') { exTo = e.target.value; render(); }
+  if (e.target.id === 'exday') { exFrom = exTo = e.target.value; render(); }
+  if (e.target.id === 'exmonth') { const v = e.target.value; exFrom = v ? v + '-01' : ''; exTo = v ? monthEnd(v) : ''; render(); }
   if (e.target.id === 'extype') exType = e.target.value;
 });
 
@@ -358,7 +358,7 @@ const blank = {
 
 // ---------- Événements ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-t],[data-day],[data-shift],[data-card],[data-vback],[data-hist],[data-exp],[data-pay],[data-back],[data-open],#fab');
+  const t = e.target.closest('[data-t],[data-day],[data-shift],[data-card],[data-vback],[data-exp],[data-exclear],[data-pay],[data-back],[data-open],#fab');
   if (!t) return;
   const find = id => items.find(x => x.id === id);
   if (t.dataset.t) { tab = t.dataset.t; if (tab === 'argent') volaOpen = null; return render(); }
@@ -368,12 +368,8 @@ document.addEventListener('click', async e => {
   if (t.dataset.shift) { const d = new Date(day + 'T12:00'); d.setDate(d.getDate() + Number(t.dataset.shift)); day = iso(d); return render(); }
   if (t.dataset.pay) { const o = find(t.dataset.pay); return store.save({ ...o, paid: !o.paid }); }
   if (t.dataset.back) { const o = find(t.dataset.back); return store.save({ ...o, back: !o.back }); }
+  if (t.dataset.exclear) { exFrom = exTo = ''; return render(); }
   if (t.dataset.exp) { return t.dataset.exp === 'csv' ? exportCSV() : exportPDF(); }
-  if (t.dataset.hist) {
-    try { t.disabled = true; old = await store.loadOld(); oldLoaded = true; setItems(); render(); toast('Historique chargé'); }
-    catch { t.disabled = false; toast('Échec : vérifie internet'); }
-    return;
-  }
   if (t.dataset.open) { if (e.target.closest('a')) return; return openForm({ ...find(t.dataset.open) }); }
   if (t.id === 'fab') openForm(blank[tab]());
 });
@@ -395,5 +391,6 @@ document.addEventListener('click', async e => {
   }
   const started = store.start(list => { live = list; setItems(); $('#login').classList.add('hide'); $('#app').classList.remove('hide'); render(); });
   if (!useCloud) await started;
+  ['studio-auto', 'studio-lastday', 'studio-lastmonth'].forEach(k => { try { localStorage.removeItem(k); } catch { } });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

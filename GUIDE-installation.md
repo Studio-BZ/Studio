@@ -4,7 +4,7 @@ L'app gère : **planning des réservations** (numéro R-xxxx, téléphone, salle
 
 - **Réservations** : une salle déjà prise sur un créneau ne peut plus être réservée. L'app propose la prochaine heure libre. Petite salle et grande salle sont séparées. Un créneau qui commence à l'heure où l'autre finit est permis.
 - **Vola** : 7 cartes cliquables, chacune avec son détail : Vola miditra (toutes les entrées payées), Vola mivoaka (toutes les dépenses), Vola androany, Vola niditra / nivoaka tamin'ity volana ity, Totale vola androany et Totale vola tamin'ity volana ity. Le vola compte seulement ce qui est marqué « Payé ». Les dépenses se saisissent à la main avec le bouton +.
-- **Export** : un menu pour choisir le type de vola, puis Excel (CSV) ou PDF / imprimer. Les dates « Du / Au » servent pour Vola miditra et Vola mivoaka.
+- **Export** : dans Vola, choisis le type de vola, puis (facultatif) **un jour précis**, **un mois précis** ou des dates Du / Au, puis Excel (CSV) ou PDF / imprimer. Sans date : aujourd'hui, le mois en cours ou toutes les données selon le type. Pense à exporter chaque mois : en mode partagé, l'app n'affiche que les 6 derniers mois.
 
 Les fichiers de l'app doivent être hébergés quelque part pour que le lien s'ouvre sur tous les téléphones et que l'installation fonctionne. L'hébergeur ne garde aucune donnée : elles sont sur l'appareil (mode local) ou dans ta base Firebase (mode partagé).
 
@@ -37,13 +37,34 @@ Alternatives sans Netlify : Cloudflare Pages ou Firebase Hosting (ce dernier dem
 8. Si la connexion affiche une erreur de « domaine non autorisé » : dans Firebase, Authentication puis Paramètres puis **Domaines autorisés**, ajoute `TON-PSEUDO.github.io`.
 9. Après 1 à 2 minutes, ouvre le lien : l'écran de connexion apparaît. Envoie le lien et les identifiants à l'équipe.
 
-## Limites gratuites
+## Limites gratuites (Firestore, plan Spark)
 
-- Firestore gratuit : 20 000 écritures et 50 000 lectures par jour (chiffres à revérifier sur la page des tarifs Firebase). Une journée chargée fait environ 50 écritures.
-- En mode partagé, l'app charge seulement les **6 derniers mois**. Les données plus anciennes ne sont pas supprimées : le bouton **« Charger l'historique complet »** (onglet Vola, ou Planning sur un vieux jour) les récupère à la demande, une fois.
-- Surveille l'onglet **Usage** dans la console Firebase.
+Chiffres de la documentation Firebase (page « Usage and limits ») :
+- **Lectures : 50 000 par jour. Écritures : 20 000 par jour. Suppressions : 20 000 par jour.** Ces quotas **se remettent à zéro chaque jour** (vers minuit, heure du Pacifique, soit environ 11 h à Madagascar et 12 h à Maurice). Ils ne s'accumulent pas : il n'y a pas de « fin » au bout de 3 ans.
+- **Stockage : 1 Go au total** (pas par jour). Une réservation pèse environ 0,3 Ko : 1 Go représente des millions de lignes, donc plusieurs décennies de studio.
+- Si un quota du jour est atteint, l'app arrête de lire ou d'écrire jusqu'à la remise à zéro du lendemain. Rien n'est perdu.
+- Le seul chiffre à surveiller est celui des **lectures** : à chaque ouverture à froid, l'app relit les réservations des 6 derniers mois. Plus il y a de réservations dans ces 6 mois et d'appareils qui ouvrent l'app, plus ça compte. Cela ne grandit pas avec les années, puisque la fenêtre reste de 6 mois. Surveille l'onglet **Usage** de Firebase.
+- En mode partagé, les données de plus de 6 mois restent dans Firebase mais ne s'affichent plus : exporte chaque mois (Vola puis Exporter) pour les garder.
 - Hors ligne : l'app s'ouvre et enregistre, puis synchronise au retour d'internet.
 - Les réservations saisies en mode local ne passent pas dans Firebase : elles restent sur l'appareil.
+
+## Sécurité
+
+- **GitHub** : le dépôt est public, donc tout le monde peut **lire** les fichiers, mais personne ne peut les **modifier** sans y être invité ou sans ton mot de passe. N'ajoute personne dans « Collaborators », et active la double authentification (GitHub, Settings, Password and authentication).
+- **Tes données ne sont pas dans GitHub** : elles sont dans Firebase. La config de `config.js` est publique par conception ; ce sont les **règles Firestore** (liste d'e-mails) qui protègent les données. Vérifie que l'onglet Rules contient les **vrais e-mails** de l'équipe et non les exemples.
+- Crée **tous** les comptes de l'équipe dans Firebase (Authentication, Users), et désactive l'inscription libre si Firebase te le propose dans Authentication, Settings (libellé à vérifier sur ton écran), pour qu'un inconnu ne puisse pas s'inscrire avec un e-mail de la liste.
+- Ne partage jamais les mots de passe par un canal public. Change un mot de passe dans Users si quelqu'un quitte l'équipe, ou supprime son compte et retire son e-mail des règles.
+
+## Transférer le projet au client
+
+À faire dans cet ordre. Ne supprime rien chez toi avant que le client ait confirmé que tout marche.
+
+1. **Firebase d'abord** : le client crée un compte Google. Dans ton projet, Paramètres du projet puis **Users and permissions** : ajoute son e-mail en **Owner**. Une fois qu'il se connecte et voit le projet, tu peux te retirer de la liste.
+2. **GitHub** : le client crée un compte GitHub. Dans le dépôt, Settings, tout en bas (**Danger Zone**), **Transfer ownership**, saisis son nom d'utilisateur. Il accepte l'invitation reçue par e-mail. Le dépôt quitte alors ton compte, donc rien à supprimer ensuite.
+3. **Le lien change** : il devient `https://NOM-CLIENT.github.io/Studio/`. Le client vérifie dans le dépôt, Settings puis Pages, que la source est bien « Deploy from a branch », `main`, `/ (root)`.
+4. **Firebase, domaine autorisé** : Authentication, Settings, **Authorized domains**, ajoute `NOM-CLIENT.github.io`.
+5. **Les téléphones** : chaque personne ouvre le nouveau lien et réinstalle l'app sur l'écran d'accueil (l'ancienne icône ne marchera plus).
+6. Fais un test complet (connexion, une réservation, un export), puis retire ton accès Firebase.
 
 ## Tests à faire une fois en ligne
 
