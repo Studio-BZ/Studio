@@ -153,8 +153,8 @@ const VOLA = {
   mivoaka: { t: 'Vola mivoaka', d: "Dépenses d'aujourd'hui", ins: false, outs: true },
   niditra: { t: "Vola niditra tamin'ity volana ity", d: 'Entrées du mois (payé)', ins: true, outs: false },
   nivoaka: { t: "Vola nivoaka tamin'ity volana ity", d: 'Dépenses du mois', ins: false, outs: true },
-  totAndroany: { t: 'Totale vola androany', d: "Entrées − dépenses d'aujourd'hui", ins: true, outs: true },
-  totVolana: { t: "Totale vola tamin'ity volana ity", d: 'Entrées − dépenses du mois', ins: true, outs: true }
+  totAndroany: { t: "Totalin'ny vola androany", d: "Entrées − dépenses d'aujourd'hui", ins: true, outs: true },
+  totVolana: { t: "Totalin'ny vola tamin'ity volana ity", d: 'Entrées − dépenses du mois', ins: true, outs: true }
 };
 const periodOf = k => (k === 'miditra' || k === 'mivoaka' || k === 'totAndroany') ? 'day' : (k === 'niditra' || k === 'nivoaka' || k === 'totVolana') ? 'month' : 'all';
 let exFrom = '', exTo = '', exType = 'totVolana', volaOpen = null;
