@@ -221,7 +221,7 @@ function viewArgent() {
     <b>Choisir la date</b>
     <div class="row" style="margin-top:8px"><label style="flex:1;margin:0">Jour<input type="date" id="vday" value="${esc(curDay())}"></label>
     <label style="flex:1;margin:0">Mois<input type="month" id="vmonth" value="${esc(curMonth())}"></label></div>
-    <p class="mut" style="margin:6px 0 0;font-size:13px">Le jour sert à Vola miditra, Vola mivoaka et Totale vola du jour. Le mois sert aux trois cartes du mois. Choisir un jour change aussi le mois.
+    <p class="mut" style="margin:6px 0 0;font-size:13px">Le jour sert à Vola miditra, Vola mivoaka et Totalin'nyinin vola du jour. Le mois sert aux trois cartes du mois. Choisir un jour change aussi le mois.
     ${(vDay || vMonth) ? `<button class="s" data-vtoday="1" style="margin-left:4px">Revenir à aujourd'hui</button>` : ''}</p>
   </div>
   ${cards}
@@ -333,7 +333,7 @@ function openForm(o) {
     <label style="flex:1">Au<input name="to" type="date" value="${esc(o.to)}" required></label></div>
     <label>Prix (Ar)<input name="price" type="number" value="${o.price ?? ''}"></label>`;
   if (t === 'depense') body = `
-    <label>Description<input name="desc" value="${esc(o.desc)}" placeholder="ex : ampoules, cordes, électricité du studio…" required></label>
+    <label>Description<input name="desc" value="${esc(o.desc)}" placeholder="ex : ampoules, cordes, sakafo" required></label>
     <label>Montant (Ar)<input name="amount" type="number" min="0" value="${o.amount ?? ''}" required></label>
     <label>Date<input name="date" type="date" value="${esc(o.date)}" required></label>`;
   d.innerHTML = `<form method="dialog"><h3 style="margin-top:0">${o.id ? 'Modifier' : 'Ajouter'}</h3>${body}
