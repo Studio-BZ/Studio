@@ -134,8 +134,8 @@ function freeInfo(o) {
   const dur = toMin(o.end) - toMin(o.start), st = toMin(o.start);
   const bat = conflicts(o).some(([, , x]) => x.type === 'sono');
   const part = r => { const n = nextFree(r, o.date, st, dur, o.id); return `${r} : ${n ? (n.date !== o.date ? n.date + ' à ' : '') + hm(n.min) : 'aucune heure libre'}`; };
-  const rooms = [o.room, ...Object.keys(TARIFS).filter(r => r !== o.room)];
-  return `⛔ ${o.room} ${bat ? 'est occupée par une sono avec batterie' : 'est déjà réservée'} sur ce créneau. Prochaine heure libre → ${rooms.map(part).join(' · ')}`;
+  const free = Object.keys(TARIFS).filter(r => r !== o.room).filter(r => { const n = nextFree(r, o.date, st, dur, o.id); return n && n.date === o.date && n.min === st; });
+  return `⛔ ${o.room} ${bat ? 'est occupée par une sono avec batterie' : 'est déjà réservée'} sur ce créneau. Prochaine heure libre → ${part(o.room)}${free.map(r => ` · ${r} libre à cette heure`).join('')}`;
 }
 // Location de sono avec batterie sur un créneau où la petite salle est déjà réservée
 function sonoConflict(o) {
