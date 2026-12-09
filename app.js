@@ -15,15 +15,21 @@ let month = iso(new Date()).slice(0, 7);
 let store;
 let live = [];
 function setItems() { items = live; }
+let online = navigator.onLine, booting = false, needBoot = false;
+let tarifInfo = {};
+const BAT_ROOM = 'Petite salle';   // la batterie de la sono bloque cette salle
 
 // ---------- Stockage ----------
 function localStore() {
-  const K = 'studio-items';
+  const K = 'studio-items', KT = 'studio-tarifs';
   const read = () => { try { return JSON.parse(localStorage.getItem(K)) || []; } catch { return []; } };
   let cb = () => {};
   return {
     label: 'Local · cet appareil',
-    async start(f) { cb = f; cb(read()); },
+    async start(f, g) {
+      cb = f; cb(read());
+      try { const t = JSON.parse(localStorage.getItem(KT)); if (t) g(t); } catch { }
+    },
     async save(o) {
       const all = read();
       if (!o.id) o.id = 'i' + Date.now() + Math.random().toString(36).slice(2, 6);
@@ -31,7 +37,8 @@ function localStore() {
       i >= 0 ? all[i] = o : all.push(o);
       localStorage.setItem(K, JSON.stringify(all)); cb(all);
     },
-    async remove(id) { localStorage.setItem(K, JSON.stringify(read().filter(x => x.id !== id))); cb(read()); }
+    async remove(id) { localStorage.setItem(K, JSON.stringify(read().filter(x => x.id !== id))); cb(read()); },
+    async saveTarifs(vals) { localStorage.setItem(KT, JSON.stringify({ ...vals, updatedAt: new Date().toISOString() })); }
   };
 }
 
@@ -46,13 +53,19 @@ async function cloudStore() {
   const col = F.collection(db, 'items');
   const cd = new Date(); cd.setMonth(cd.getMonth() - 6);
   const cutoff = iso(cd);
+  // Hors ligne, Firestore garde l'écriture sur l'appareil et ne répond qu'au retour d'internet : on n'attend pas la réponse
+  const commit = p => {
+    if (!online) { p.catch(() => { }); return Promise.resolve(); }
+    return Promise.race([p, new Promise(r => setTimeout(r, 8000))]);
+  };
   return {
     label: 'En ligne · partagé',
-    async start(f) {
+    async start(f, g) {
       await new Promise(res => A.onAuthStateChanged(auth, async u => {
         if (u) { $('#login').classList.add('hide'); res(); return; }
         $('#app').classList.add('hide'); $('#login').classList.remove('hide');
       }));
+      F.onSnapshot(F.doc(db, 'settings', 'tarifs'), s => { if (s.exists()) g(s.data()); }, () => { });
       // Charge seulement les 6 derniers mois (le serveur filtre : seules ces lectures comptent)
       let a = [], b = [], gotA = false, gotB = false;
       const push = () => { if (gotA && gotB) f([...a, ...b]); };
@@ -63,9 +76,16 @@ async function cloudStore() {
     async login(e, p) { await A.signInWithEmailAndPassword(auth, e, p); },
     async save(o) {
       const { id, ...data } = o;
-      if (id) await F.setDoc(F.doc(col, id), data); else await F.addDoc(col, data);
+      await commit(id ? F.setDoc(F.doc(col, id), data) : F.addDoc(col, data));
     },
-    async remove(id) { await F.deleteDoc(F.doc(col, id)); }
+    async remove(id) { await commit(F.deleteDoc(F.doc(col, id))); },
+    // Changer le tarif : l'utilisateur retape son mot de passe, puis la base n'accepte que les e-mails admin (règles Firestore)
+    async saveTarifs(vals, pw) {
+      const u = auth.currentUser;
+      await A.reauthenticateWithCredential(u, A.EmailAuthProvider.credential(u.email, pw));
+      const w = F.setDoc(F.doc(db, 'settings', 'tarifs'), { ...vals, updatedBy: u.email, updatedAt: new Date().toISOString() });
+      await Promise.race([w, new Promise((_, rej) => setTimeout(() => rej({ code: 'net' }), 15000))]);
+    }
   };
 }
 
@@ -79,31 +99,79 @@ function price(room, s, e) {
   const h = Math.max(0, toMin(e) - toMin(s)) / 60;
   return Math.round(h * (TARIFS[room] || 0));
 }
-function overlap(o) {
-  return items.some(x => x.type === 'resa' && x.id !== o.id && x.date === o.date && x.room === o.room &&
-    toMin(x.start) < toMin(o.end) && toMin(o.start) < toMin(x.end));
+const hm = m => `${pad(Math.floor(m / 60))}h${pad(m % 60)}`;
+const addDay = (s, n) => { const d = new Date(s + 'T12:00'); d.setDate(d.getDate() + n); return iso(d); };
+const sKey = (d, t) => d + ' ' + (t || '00:00');
+const whenTxt = (d, t) => d + (t ? ' ' + hm(toMin(t)) : '');
+
+// Sono avec batterie : la petite salle est bloquée de l'heure de début à l'heure de fin de la location
+function batteryBlocks(date, excludeId) {
+  return items.filter(x => x.type === 'sono' && x.battery && x.id !== excludeId && x.from && x.to && x.from <= date && x.to >= date)
+    .map(x => [x.from < date ? 0 : toMin(x.fromTime || '00:00'), x.to > date ? 1440 : toMin(x.toTime || '23:59'), x]);
+}
+function blockers(room, date, excludeId) {
+  const iv = items.filter(x => x.type === 'resa' && x.id !== excludeId && x.date === date && x.room === room).map(x => [toMin(x.start), toMin(x.end), x]);
+  if (room === BAT_ROOM) iv.push(...batteryBlocks(date, excludeId));
+  return iv;
+}
+const conflicts = o => blockers(o.room, o.date, o.id).filter(([a, b]) => a < toMin(o.end) && toMin(o.start) < b);
+const overlap = o => conflicts(o).length > 0;
+
+// Premier début possible (même jour, ou les jours suivants) pour une salle
+function nextFree(room, date, start, dur, excludeId) {
+  let d = date, c = start;
+  for (let i = 0; i < 60; i++) {
+    const iv = blockers(room, d, excludeId);
+    for (let moved = true; moved;) { moved = false; for (const [a, b] of iv) if (a < c + dur && c < b) { c = b; moved = true; } }
+    if (c + dur <= 1440) return { date: d, min: c };
+    d = addDay(d, 1); c = 0;
+  }
+  return null;
 }
 function freeInfo(o) {
-  const dur = toMin(o.end) - toMin(o.start);
-  const list = items.filter(x => x.type === 'resa' && x.id !== o.id && x.date === o.date && x.room === o.room);
-  let c = toMin(o.start);
-  for (let i = 0; i < 200; i++) {
-    const hit = list.find(x => toMin(x.start) < c + dur && c < toMin(x.end));
-    if (!hit) break;
-    c = toMin(hit.end);
-  }
-  const hm = m => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
-  let msg = '⛔ ' + o.room + ' est déjà réservée sur ce créneau. ';
-  msg += c + dur <= 1440 ? `Prochaine heure libre : ${hm(c)}–${hm(c + dur)}.` : 'Plus d\'heure libre ce jour-là pour cette durée.';
-  const others = Object.keys(TARIFS).filter(r => r !== o.room && !overlap({ ...o, room: r }));
-  if (others.length) msg += ` ${others.join(' / ')} : libre à cette heure.`;
-  return msg;
+  const dur = toMin(o.end) - toMin(o.start), st = toMin(o.start);
+  const bat = conflicts(o).some(([, , x]) => x.type === 'sono');
+  const part = r => { const n = nextFree(r, o.date, st, dur, o.id); return `${r} : ${n ? (n.date !== o.date ? n.date + ' à ' : '') + hm(n.min) : 'aucune heure libre'}`; };
+  const rooms = [o.room, ...Object.keys(TARIFS).filter(r => r !== o.room)];
+  return `⛔ ${o.room} ${bat ? 'est occupée par une sono avec batterie' : 'est déjà réservée'} sur ce créneau. Prochaine heure libre → ${rooms.map(part).join(' · ')}`;
 }
+// Location de sono avec batterie sur un créneau où la petite salle est déjà réservée
+function sonoConflict(o) {
+  if (!o.battery || !o.from || !o.to || !o.fromTime || !o.toTime) return '';
+  const a = sKey(o.from, o.fromTime), b = sKey(o.to, o.toTime);
+  const hits = items.filter(x => x.type === 'resa' && x.room === BAT_ROOM && sKey(x.date, x.start) < b && a < sKey(x.date, x.end))
+    .sort((p, q) => sKey(p.date, p.start).localeCompare(sKey(q.date, q.start)));
+  if (!hits.length) return '';
+  const l = hits.slice(0, 3).map(x => `${x.group} ${x.date === o.from && x.date === o.to ? '' : x.date + ' '}${hm(toMin(x.start))}–${hm(toMin(x.end))}`).join(' · ');
+  return `⛔ ${BAT_ROOM} est réservée pendant cette location avec batterie (${l}${hits.length > 3 ? '…' : ''}). Choisis « sans batterie » ou un autre horaire.`;
+}
+
+// ---------- Connexion internet ----------
+async function ping() {
+  if (!navigator.onLine) return false;
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 6000);
+  try { await fetch('manifest.json?ping=' + Date.now(), { method: 'HEAD', cache: 'no-store', signal: c.signal }); return true; }
+  catch { return false; } finally { clearTimeout(t); }
+}
+function updateNet(on) {
+  online = on;
+  $('#net').classList.toggle('hide', on);
+  document.body.classList.toggle('off', !on);
+  if (on && needBoot && !booting) boot();
+}
+const checkNet = async () => updateNet(await ping());
+window.addEventListener('offline', () => updateNet(false));
+window.addEventListener('online', checkNet);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkNet(); });
+setInterval(checkNet, 15000);
+
 const roomOpts = sel => Object.keys(TARIFS).map(r => `<option ${r === sel ? 'selected' : ''}>${esc(r)}</option>`).join('');
 
 // ---------- Vues ----------
 function render() {
-  $('#title').textContent = { plan: 'Planning', sono: 'Locations sono', argent: 'Vola' }[tab];
+  $('#title').textContent = { plan: 'Planning', sono: 'Locations sono', argent: 'Vola miditra sy mivoaka' }[tab];
+  const fab = $('#fab'); fab.classList.toggle('wide', tab === 'argent');
+  fab.innerHTML = tab === 'argent' ? '<span class="pl">+</span><span class="tx">Vola mivoaka</span>' : '+';
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.t === tab));
   $('#view').innerHTML = { plan: viewPlan, sono: viewSono, argent: viewArgent }[tab]();
 }
@@ -124,7 +192,9 @@ function viewPlan() {
   <div class="days">${strip}</div>
   ${list.map(cardResa).join('') || '<div class="empty">Aucune réservation ce jour</div>'}
   ${list.length ? `<p class="mut" style="text-align:right">Encaissé ce jour : <b>${ar(list.filter(x => x.paid).reduce((s, x) => s + (x.price || 0), 0))}</b> · reste à payer : <b>${ar(list.filter(x => !x.paid).reduce((s, x) => s + (x.price || 0), 0))}</b></p>` : ''}
-  ${sono.length ? '<p class="mut">Sono en location ce jour</p>' + sono.map(x => `<div class="card"><b>${esc(x.client)}</b> <span class="mut">${esc(x.phone)}</span><br><span class="mut">${esc(x.what)}</span></div>`).join('') : ''}`;
+  ${sono.length ? '<p class="mut">Sono en location ce jour</p>' + sono.map(x => `<div class="card"><div class="row"><b>${esc(x.client)}</b>${x.battery ? '<span class="tag unpaid">Avec batterie</span>' : ''}</div>
+    <div class="mut">${esc(x.phone)}${x.what ? ' · ' + esc(x.what) : ''}</div><div class="mut">${esc(whenTxt(x.from, x.fromTime))} → ${esc(whenTxt(x.to, x.toTime))}</div>
+    ${x.battery ? `<div class="warnbox">${BAT_ROOM} bloquée pendant cette location</div>` : ''}</div>`).join('') : ''}`;
 }
 
 function cardResa(x) {
@@ -133,13 +203,14 @@ function cardResa(x) {
     <div class="mut">${esc(x.room)} · <a href="tel:${esc(x.phone)}">${esc(x.phone)}</a></div>
     <div class="row" style="margin-top:8px"><span>${ar(x.price)}</span>
       <button class="s tag ${x.paid ? 'paid' : 'unpaid'}" data-pay="${x.id}">${x.paid ? '✓ Payé' : 'À payer'}</button></div>
-    ${overlap(x) ? '<div class="warnbox">⚠ Chevauche une autre réservation dans cette salle</div>' : ''}</div>`;
+    ${overlap(x) ? '<div class="warnbox">⚠ Chevauche une autre réservation ou une sono avec batterie</div>' : ''}</div>`;
 }
 
 function viewSono() {
-  const l = items.filter(x => x.type === 'sono').sort((a, b) => b.from.localeCompare(a.from));
+  const l = items.filter(x => x.type === 'sono').sort((a, b) => sKey(b.from, b.fromTime).localeCompare(sKey(a.from, a.fromTime)));
   return l.map(x => `<div class="card" data-open="${x.id}">
-    <div class="row"><b>${esc(x.client)}</b><span class="mut">${esc(x.from)} → ${esc(x.to)}</span></div>
+    <div class="row"><b>${esc(x.client)}</b>${x.battery ? '<span class="tag unpaid">Avec batterie</span>' : '<span class="tag">Sans batterie</span>'}</div>
+    <div class="mut">${esc(whenTxt(x.from, x.fromTime))} → ${esc(whenTxt(x.to, x.toTime))}</div>
     <div class="mut"><a href="tel:${esc(x.phone)}">${esc(x.phone)}</a> · ${esc(x.what)}</div>
     <div class="row" style="margin-top:8px"><span>${ar(x.price)}</span>
       <span><button class="s tag ${x.paid ? 'paid' : 'unpaid'}" data-pay="${x.id}">${x.paid ? '✓ Payé' : 'À payer'}</button>
@@ -153,8 +224,8 @@ const VOLA = {
   mivoaka: { t: 'Vola mivoaka', d: "Dépenses d'aujourd'hui", ins: false, outs: true },
   niditra: { t: "Vola niditra tamin'ity volana ity", d: 'Entrées du mois (payé)', ins: true, outs: false },
   nivoaka: { t: "Vola nivoaka tamin'ity volana ity", d: 'Dépenses du mois', ins: false, outs: true },
-  totAndroany: { t: "Totalin'ny vola androany", d: "Entrées − dépenses d'aujourd'hui", ins: true, outs: true },
-  totVolana: { t: "Totalin'ny vola tamin'ity volana ity", d: 'Entrées − dépenses du mois', ins: true, outs: true }
+  totAndroany: { t: 'Totale vola androany', d: "Entrées − dépenses d'aujourd'hui", ins: true, outs: true },
+  totVolana: { t: "Totale vola tamin'ity volana ity", d: 'Entrées − dépenses du mois', ins: true, outs: true }
 };
 const periodOf = k => (k === 'miditra' || k === 'mivoaka' || k === 'totAndroany') ? 'day' : (k === 'niditra' || k === 'nivoaka' || k === 'totVolana') ? 'month' : 'all';
 let exFrom = '', exTo = '', exType = 'totVolana', volaOpen = null;
@@ -197,7 +268,7 @@ function volaData(key, ov) {
   const byDate = (a, b) => b.date.localeCompare(a.date);
   const ins = c.ins ? [
     ...items.filter(x => x.type === 'resa' && x.paid && ok(x.date)).map(x => ({ id: x.id, date: x.date, kind: 'Réservation', num: x.num || '', name: x.group, phone: x.phone || '', detail: `${x.room} ${x.start}-${x.end}`, amount: x.price || 0 })),
-    ...items.filter(x => x.type === 'sono' && x.paid && ok(x.from)).map(x => ({ id: x.id, date: x.from, kind: 'Sono', num: '', name: x.client, phone: x.phone || '', detail: `${x.what || ''} (${x.from} au ${x.to})`, amount: x.price || 0 }))
+    ...items.filter(x => x.type === 'sono' && x.paid && ok(x.from)).map(x => ({ id: x.id, date: x.from, kind: 'Sono', num: '', name: x.client, phone: x.phone || '', detail: `${x.what || ''}${x.battery ? ' · avec batterie' : ''} (${whenTxt(x.from, x.fromTime)} au ${whenTxt(x.to, x.toTime)})`, amount: x.price || 0 }))
   ].sort(byDate) : [];
   const outs = c.outs ? items.filter(x => x.type === 'depense' && ok(x.date))
     .map(x => ({ id: x.id, date: x.date, kind: 'Dépense', num: '', name: x.desc, phone: '', detail: '', amount: x.amount || 0 })).sort(byDate) : [];
@@ -221,7 +292,7 @@ function viewArgent() {
     <b>Choisir la date</b>
     <div class="row" style="margin-top:8px"><label style="flex:1;margin:0">Jour<input type="date" id="vday" value="${esc(curDay())}"></label>
     <label style="flex:1;margin:0">Mois<input type="month" id="vmonth" value="${esc(curMonth())}"></label></div>
-    <p class="mut" style="margin:6px 0 0;font-size:13px">Le jour sert à Vola miditra, Vola mivoaka et Totalin'nyinin vola du jour. Le mois sert aux trois cartes du mois. Choisir un jour change aussi le mois.
+    <p class="mut" style="margin:6px 0 0;font-size:13px">Le jour sert à Vola miditra, Vola mivoaka et Totale vola du jour. Le mois sert aux trois cartes du mois. Choisir un jour change aussi le mois.
     ${(vDay || vMonth) ? `<button class="s" data-vtoday="1" style="margin-left:4px">Revenir à aujourd'hui</button>` : ''}</p>
   </div>
   ${cards}
@@ -329,11 +400,14 @@ function openForm(o) {
     <label>Client<input name="client" value="${esc(o.client)}" required></label>
     <label>Téléphone<input name="phone" type="tel" value="${esc(o.phone)}"></label>
     <label>Matériel loué<textarea name="what" rows="2">${esc(o.what)}</textarea></label>
+    <label>Batterie<select name="battery"><option value="0" ${o.battery ? '' : 'selected'}>Sans batterie</option><option value="1" ${o.battery ? 'selected' : ''}>Avec batterie (petite salle bloquée pendant la location)</option></select></label>
     <div class="row"><label style="flex:1">Du<input name="from" type="date" value="${esc(o.from)}" required></label>
-    <label style="flex:1">Au<input name="to" type="date" value="${esc(o.to)}" required></label></div>
+    <label style="flex:1">Heure de début<input name="fromTime" type="time" value="${esc(o.fromTime)}" required></label></div>
+    <div class="row"><label style="flex:1">Au<input name="to" type="date" value="${esc(o.to)}" required></label>
+    <label style="flex:1">Heure de fin<input name="toTime" type="time" value="${esc(o.toTime)}" required></label></div>
     <label>Prix (Ar)<input name="price" type="number" value="${o.price ?? ''}"></label>`;
   if (t === 'depense') body = `
-    <label>Description<input name="desc" value="${esc(o.desc)}" placeholder="ex : ampoules, cordes, sakafo" required></label>
+    <label>Description<input name="desc" value="${esc(o.desc)}" placeholder="ex : ampoules, cordes, électricité du studio…" required></label>
     <label>Montant (Ar)<input name="amount" type="number" min="0" value="${o.amount ?? ''}" required></label>
     <label>Date<input name="date" type="date" value="${esc(o.date)}" required></label>`;
   d.innerHTML = `<form method="dialog"><h3 style="margin-top:0">${o.id ? 'Modifier' : 'Ajouter'}</h3>${body}
@@ -341,10 +415,15 @@ function openForm(o) {
     <div class="row" style="margin-top:16px"><button type="button" id="del" class="${o.id ? '' : 'hide'}">Supprimer</button>
     <span><button type="button" id="cx">Annuler</button> <button class="p" value="ok">Enregistrer</button></span></div></form>`;
   const f = $('form', d);
+  const sig = () => t === 'resa' ? [f.room.value, f.start.value, f.end.value].join('|') : '';
+  const sig0 = sig();
+  const sonoNow = () => ({ ...o, battery: f.battery.value === '1', from: f.from.value, to: f.to.value, fromTime: f.fromTime.value, toTime: f.toTime.value });
   const auto = () => {
+    if (t === 'sono') { $('#ovl').textContent = sonoConflict(sonoNow()); return; }
     if (t !== 'resa') return;
     const p = price(f.room.value, f.start.value, f.end.value);
-    if (!o.id || !f.price.dataset.touched) f.price.value = p || f.price.value;
+    // Une réservation existante garde son prix tant que salle et heures ne changent pas
+    if (!f.price.dataset.touched && (!o.id || sig() !== sig0)) f.price.value = p || f.price.value;
     $('#auto').textContent = p ? `(calculé : ${ar(p)})` : '';
     const tmp = { ...o, date: f.date.value, room: f.room.value, start: f.start.value, end: f.end.value };
     $('#ovl').textContent = f.start.value && f.end.value && toMin(f.end.value) > toMin(f.start.value) && overlap(tmp) ? freeInfo(tmp) : '';
@@ -353,18 +432,66 @@ function openForm(o) {
     f.price.addEventListener('input', () => f.price.dataset.touched = 1);
     ['room', 'date', 'start', 'end'].forEach(n => f[n].addEventListener('change', auto)); auto();
   }
+  if (t === 'sono') { ['battery', 'from', 'to', 'fromTime', 'toTime'].forEach(n => f[n].addEventListener('change', auto)); auto(); }
   $('#cx').onclick = () => d.close();
   $('#del').onclick = async () => { if (confirm('Supprimer ?')) { await store.remove(o.id); d.close(); } };
   f.onsubmit = async e => {
     e.preventDefault();
     const data = { ...o };
-    new FormData(f).forEach((v, k) => data[k] = (k === 'price' || k === 'amount') ? Number(v) || 0 : v);
+    new FormData(f).forEach((v, k) => data[k] = (k === 'price' || k === 'amount') ? Number(v) || 0 : k === 'battery' ? v === '1' : v);
     if (t === 'resa') {
       if (toMin(data.end) <= toMin(data.start)) return toast('Heure de fin avant le début');
       if (overlap(data)) { $('#ovl').textContent = freeInfo(data); return toast('Créneau déjà réservé'); }
       if (!data.num) data.num = nextNum();
     }
-    await store.save(data); d.close(); toast('Enregistré');
+    if (t === 'sono') {
+      if (sKey(data.to, data.toTime) <= sKey(data.from, data.fromTime)) return toast('La fin doit être après le début');
+      const c = sonoConflict(data);
+      if (c) { $('#ovl').textContent = c; return toast('Petite salle déjà réservée'); }
+    }
+    try { await store.save(data); }
+    catch (er) { return toast(er && er.code === 'permission-denied' ? "Refusé : accès non autorisé (règles Firestore)" : "Échec de l'enregistrement"); }
+    d.close(); toast(useCloud && !online ? "Gardé sur l'appareil · envoyé au retour d'internet" : 'Enregistré');
+  };
+  d.showModal();
+}
+
+// ---------- Réglages : tarif par défaut ----------
+function applySettings(dd) {
+  Object.keys(TARIFS).forEach(k => { if (typeof dd[k] === 'number' && dd[k] >= 0) TARIFS[k] = dd[k]; });
+  tarifInfo = { by: dd.updatedBy, at: dd.updatedAt }; render();
+}
+function openSettings() {
+  const d = $('#dlg'), rooms = Object.keys(TARIFS);
+  const info = tarifInfo.at ? `Dernière modification : ${new Date(tarifInfo.at).toLocaleString('fr-FR')}${tarifInfo.by ? ' par ' + tarifInfo.by : ''}` : '';
+  d.innerHTML = `<form method="dialog"><h3 style="margin-top:0">Tarif par défaut</h3>
+    <p class="mut">Prix par heure. Le nouveau tarif s'applique seulement aux nouvelles réservations ; les anciennes gardent leur prix.</p>
+    ${rooms.map((r, i) => `<label>${esc(r)} (Ar par heure)<input name="r${i}" type="number" min="0" step="100" value="${TARIFS[r]}" required></label>`).join('')}
+    ${useCloud ? `<label>Ton mot de passe (pour confirmer)<input name="pw" type="password" autocomplete="current-password"></label>
+      <p class="mut" style="font-size:13px;margin:6px 0 0">Seuls les administrateurs peuvent changer le tarif.</p>`
+      : `<p class="mut" style="font-size:13px;margin:6px 0 0">Mode local : ce réglage n'est pas protégé par un mot de passe.</p>`}
+    <div id="ovl" class="warnbox"></div>
+    ${info ? `<p class="mut" style="font-size:13px;margin:8px 0 0">${esc(info)}</p>` : ''}
+    <div class="row" style="margin-top:16px"><span></span><span><button type="button" id="cx">Fermer</button> <button class="p" id="ok" value="ok">Changer le tarif</button></span></div></form>`;
+  const f = $('form', d), err = m => { $('#ovl').textContent = m; };
+  $('#cx').onclick = () => d.close();
+  f.onsubmit = async e => {
+    e.preventDefault(); err('');
+    const vals = {}; rooms.forEach((r, i) => vals[r] = Math.round(Number(f['r' + i].value)));
+    if (rooms.some(r => !(vals[r] >= 0))) return err('Entre un tarif valide pour chaque salle.');
+    if (rooms.every(r => vals[r] === TARIFS[r])) return err('Aucun changement.');
+    if (useCloud && !online) return err('Aucune connexion internet');
+    if (useCloud && !f.pw.value) return err('Entre ton mot de passe pour confirmer.');
+    const btn = $('#ok'); btn.disabled = true;
+    try { await store.saveTarifs(vals, useCloud ? f.pw.value : ''); Object.assign(TARIFS, vals); toast('Tarif changé'); d.close(); render(); }
+    catch (er) {
+      const c = er && er.code;
+      err(['auth/wrong-password', 'auth/invalid-credential', 'auth/invalid-login-credentials'].includes(c) ? 'Mot de passe incorrect.'
+        : c === 'auth/network-request-failed' || c === 'net' ? 'Aucune connexion internet'
+        : c === 'auth/too-many-requests' ? 'Trop d\'essais. Réessaie plus tard.'
+        : c === 'permission-denied' ? 'Refusé : seuls les administrateurs peuvent changer le tarif (et les nouvelles règles Firestore du guide doivent être publiées).'
+        : 'Échec : ' + (c || 'erreur'));
+    } finally { btn.disabled = false; }
   };
   d.showModal();
 }
@@ -376,8 +503,9 @@ const blank = {
 };
 
 // ---------- Événements ----------
+const safe = p => p.catch(er => toast(er && er.code === 'permission-denied' ? 'Refusé : accès non autorisé (règles Firestore)' : "Échec de l'enregistrement"));
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-t],[data-day],[data-shift],[data-card],[data-vback],[data-exp],[data-exclear],[data-vtoday],[data-pay],[data-back],[data-open],#fab');
+  const t = e.target.closest('[data-t],[data-day],[data-shift],[data-card],[data-vback],[data-exp],[data-exclear],[data-vtoday],[data-pay],[data-back],[data-open],#fab,#gear');
   if (!t) return;
   const find = id => items.find(x => x.id === id);
   if (t.dataset.t) { tab = t.dataset.t; if (tab === 'argent') volaOpen = null; return render(); }
@@ -385,32 +513,48 @@ document.addEventListener('click', async e => {
   if (t.dataset.vback) { volaOpen = null; return render(); }
   if (t.dataset.day) { day = t.dataset.day; return render(); }
   if (t.dataset.shift) { const d = new Date(day + 'T12:00'); d.setDate(d.getDate() + Number(t.dataset.shift)); day = iso(d); return render(); }
-  if (t.dataset.pay) { const o = find(t.dataset.pay); return store.save({ ...o, paid: !o.paid }); }
-  if (t.dataset.back) { const o = find(t.dataset.back); return store.save({ ...o, back: !o.back }); }
+  if (t.dataset.pay) { const o = find(t.dataset.pay); return safe(store.save({ ...o, paid: !o.paid })); }
+  if (t.dataset.back) { const o = find(t.dataset.back); return safe(store.save({ ...o, back: !o.back })); }
   if (t.dataset.vtoday) { vDay = vMonth = ''; return render(); }
   if (t.dataset.exclear) { exFrom = exTo = ''; return render(); }
   if (t.dataset.exp) { return t.dataset.exp === 'csv' ? exportCSV() : exportPDF(); }
   if (t.dataset.open) { if (e.target.closest('a')) return; return openForm({ ...find(t.dataset.open) }); }
+  if (t.id === 'gear') return openSettings();
   if (t.id === 'fab') openForm(blank[tab]());
 });
 
-(async function init() {
-  try {
-    store = useCloud ? await cloudStore() : localStore();
-  } catch (err) {
+async function boot() {
+  if (booting) return; booting = true;
+  try { store = useCloud ? await cloudStore() : localStore(); }
+  catch (err) {
+    needBoot = true;
     $('#login').classList.remove('hide');
-    $('#lerr').textContent = 'Impossible de charger Firebase. Vérifie internet et config.js.';
-    return;
+    await checkNet();
+    $('#lerr').textContent = online ? 'Impossible de charger Firebase. Vérifie config.js.' : 'Aucune connexion internet';
+    booting = false; return;
   }
+  needBoot = false; $('#lerr').textContent = '';
   $('#mode').textContent = store.label;
   if (useCloud) {
     $('#login').classList.remove('hide');
     $('#lgo').onclick = async () => {
-      try { await store.login($('#lm').value, $('#lp').value); } catch { $('#lerr').textContent = 'E-mail ou mot de passe incorrect.'; }
+      $('#lerr').textContent = '';
+      if (!online) { $('#lerr').textContent = 'Aucune connexion internet'; return; }
+      try { await store.login($('#lm').value, $('#lp').value); }
+      catch (er) {
+        const c = er && er.code;
+        $('#lerr').textContent = c === 'auth/network-request-failed' ? 'Aucune connexion internet'
+          : c === 'auth/too-many-requests' ? 'Trop d\'essais. Réessaie dans quelques minutes.' : 'E-mail ou mot de passe incorrect.';
+      }
     };
   }
-  const started = store.start(list => { live = list; setItems(); $('#login').classList.add('hide'); $('#app').classList.remove('hide'); render(); });
+  const started = store.start(list => { live = list; setItems(); $('#login').classList.add('hide'); $('#app').classList.remove('hide'); render(); }, applySettings);
   if (!useCloud) await started;
+  booting = false;
   ['studio-auto', 'studio-lastday', 'studio-lastmonth'].forEach(k => { try { localStorage.removeItem(k); } catch { } });
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-})();
+}
+
+boot();
+checkNet();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
