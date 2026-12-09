@@ -80,3 +80,9 @@ Chiffres de la documentation Firebase (page « Usage and limits ») :
 6. Onglet Vola : ajoute une dépense, marque une réservation « Payé », les totaux se mettent à jour.
 
 Si une étape échoue, envoie-moi une capture d'écran de l'erreur.
+
+## Se déconnecter d'un appareil
+Par défaut, chaque appareil reste connecté (connexion automatique). Pour changer de compte ou retirer l'accès d'un téléphone : ouvre ⚙ → « Se déconnecter ». Le compte connecté s'affiche juste au-dessus du bouton.
+
+## Si « Enregistrer » affiche « Refusé »
+Le compte n'est pas dans la liste d'e-mails des règles Firestore. Ouvre Firebase → Firestore → Règles et vérifie que les e-mails sont exactement ceux des comptes créés.

@@ -73,6 +73,8 @@ async function cloudStore() {
       F.onSnapshot(F.query(col, F.where('date', '>=', cutoff)), s => { a = mk(s); gotA = true; push(); });
       F.onSnapshot(F.query(col, F.where('from', '>=', cutoff)), s => { b = mk(s); gotB = true; push(); });
     },
+    email: () => (auth.currentUser && auth.currentUser.email) || '',
+    async logout() { await A.signOut(auth); },
     async login(e, p) { await A.signInWithEmailAndPassword(auth, e, p); },
     async save(o) {
       const { id, ...data } = o;
@@ -411,9 +413,9 @@ function openForm(o) {
     <label>Montant (Ar)<input name="amount" type="number" min="0" value="${o.amount ?? ''}" required></label>
     <label>Date<input name="date" type="date" value="${esc(o.date)}" required></label>`;
   d.innerHTML = `<form method="dialog"><h3 style="margin-top:0">${o.id ? 'Modifier' : 'Ajouter'}</h3>${body}
-    <div id="ovl" class="warnbox"></div>
-    <div class="row" style="margin-top:16px"><button type="button" id="del" class="${o.id ? '' : 'hide'}">Supprimer</button>
-    <span><button type="button" id="cx">Annuler</button> <button class="p" value="ok">Enregistrer</button></span></div></form>`;
+    <div class="foot"><div id="ovl" class="warnbox"></div>
+    <div class="row"><button type="button" id="del" class="${o.id ? '' : 'hide'}">Supprimer</button>
+    <span><button type="button" id="cx">Annuler</button> <button class="p" id="sv" value="ok">Enregistrer</button></span></div></div></form>`;
   const f = $('form', d);
   const sig = () => t === 'resa' ? [f.room.value, f.start.value, f.end.value].join('|') : '';
   const sig0 = sig();
@@ -440,18 +442,19 @@ function openForm(o) {
     const data = { ...o };
     new FormData(f).forEach((v, k) => data[k] = (k === 'price' || k === 'amount') ? Number(v) || 0 : k === 'battery' ? v === '1' : v);
     if (t === 'resa') {
-      if (toMin(data.end) <= toMin(data.start)) return toast('Heure de fin avant le début');
-      if (overlap(data)) { $('#ovl').textContent = freeInfo(data); return toast('Créneau déjà réservé'); }
+      if (toMin(data.end) <= toMin(data.start)) return ($('#ovl').textContent = 'Heure de fin avant le début');
+      if (overlap(data)) { $('#ovl').textContent = freeInfo(data); return; }
       if (!data.num) data.num = nextNum();
     }
     if (t === 'sono') {
-      if (sKey(data.to, data.toTime) <= sKey(data.from, data.fromTime)) return toast('La fin doit être après le début');
+      if (sKey(data.to, data.toTime) <= sKey(data.from, data.fromTime)) return ($('#ovl').textContent = 'La fin doit être après le début');
       const c = sonoConflict(data);
-      if (c) { $('#ovl').textContent = c; return toast('Petite salle déjà réservée'); }
+      if (c) { $('#ovl').textContent = c; return; }
     }
+    const sv = $('#sv'); sv.disabled = true;
     try { await store.save(data); }
-    catch (er) { return toast(er && er.code === 'permission-denied' ? "Refusé : accès non autorisé (règles Firestore)" : "Échec de l'enregistrement"); }
-    d.close(); toast(useCloud && !online ? "Gardé sur l'appareil · envoyé au retour d'internet" : 'Enregistré');
+    catch (er) { sv.disabled = false; return ($('#ovl').textContent = er && er.code === 'permission-denied' ? "Refusé : ce compte n'a pas accès (vérifie les e-mails dans les règles Firestore)" : "Échec de l'enregistrement"); }
+    sv.disabled = false; d.close(); toast(useCloud && !online ? "Gardé sur l'appareil · envoyé au retour d'internet" : 'Enregistré');
   };
   d.showModal();
 }
@@ -470,9 +473,13 @@ function openSettings() {
     ${useCloud ? `<label>Ton mot de passe (pour confirmer)<input name="pw" type="password" autocomplete="current-password"></label>
       <p class="mut" style="font-size:13px;margin:6px 0 0">Seuls les administrateurs peuvent changer le tarif.</p>`
       : `<p class="mut" style="font-size:13px;margin:6px 0 0">Mode local : ce réglage n'est pas protégé par un mot de passe.</p>`}
-    <div id="ovl" class="warnbox"></div>
     ${info ? `<p class="mut" style="font-size:13px;margin:8px 0 0">${esc(info)}</p>` : ''}
-    <div class="row" style="margin-top:16px"><span></span><span><button type="button" id="cx">Fermer</button> <button class="p" id="ok" value="ok">Changer le tarif</button></span></div></form>`;
+    ${useCloud ? `<p class="mut" style="font-size:13px;margin:14px 0 0">Compte : <b>${esc(store.email ? store.email() : '')}</b></p><button type="button" id="out" style="margin-top:6px">Se déconnecter</button>` : ''}
+    <div class="foot"><div id="ovl" class="warnbox"></div><div class="row"><span></span><span><button type="button" id="cx">Fermer</button> <button class="p" id="ok" value="ok">Changer le tarif</button></span></div></div></form>`;
+  if (useCloud) $('#out').onclick = () => {
+    if (!confirm(online ? 'Se déconnecter de ce compte sur cet appareil ?' : "Tu n'as pas internet : les changements non envoyés pourraient être perdus. Se déconnecter quand même ?")) return;
+    store.logout().finally(() => location.reload());
+  };
   const f = $('form', d), err = m => { $('#ovl').textContent = m; };
   $('#cx').onclick = () => d.close();
   f.onsubmit = async e => {
